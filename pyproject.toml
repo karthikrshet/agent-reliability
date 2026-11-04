@@ -51,6 +51,25 @@ members = [
   "apps/mcp",
 ]
 
+[tool.uv.sources]
+arl-core = { workspace = true }
+arl-protocol = { workspace = true }
+arl-scenario-engine = { workspace = true }
+arl-fault-engine = { workspace = true }
+arl-execution-engine = { workspace = true }
+arl-grading-engine = { workspace = true }
+arl-evidence = { workspace = true }
+arl-env-customer-support = { workspace = true }
+arl-adapter-reference = { workspace = true }
+arl-adapter-http = { workspace = true }
+arl-adapter-openai = { workspace = true }
+arl-adapter-langgraph = { workspace = true }
+arl-adapter-crewai = { workspace = true }
+arl-worker = { workspace = true }
+arl-server = { workspace = true }
+arl-cli = { workspace = true }
+arl-mcp = { workspace = true }
+
 [tool.uv]
 dev-dependencies = [
   "pytest>=8.3",

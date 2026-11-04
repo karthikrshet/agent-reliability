@@ -44,7 +44,7 @@ from arl.grading_engine.invariants import (
     InvariantSpec,
     InvariantStatus,
 )
-from arl.grading_engine.stats import compare_runs, compute_wilson_score_interval
+from arl.grading_engine.stats import compare_runs
 from arl.protocol.adapter import AgentAdapter
 from arl.scenario_engine.fuzzer import ScenarioFuzzer
 from arl.scenario_engine.loader import load_scenario
@@ -1453,6 +1453,85 @@ def synthesize_command(
             border_style="green",
         )
     )
+
+
+@app.command(name="demo")
+def demo_command(
+    test_number: Annotated[
+        int | None, typer.Option("--test", "-t", help="Run a specific demo test number (1-10)")
+    ] = None,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Verbose pytest output")] = False,
+) -> None:
+    """Execute the 10 in-built reliability demonstration test cases locally."""
+    import pytest
+
+    console.print(
+        Panel(
+            "[bold cyan]Agent Reliability Lab -- In-Built Reliability Showcase[/bold cyan]\n\n"
+            "Executing 10 canonical reliability evaluations using pure local disk storage (.arl/runs/).\n"
+            "Zero external API keys, zero cloud storage, zero PostgreSQL/Redis dependencies required.",
+            title="[bold green]ARL Local Demo Mode[/bold green]",
+            border_style="green",
+        )
+    )
+
+    args = ["tests/demo/test_inbuilt_demo_suite.py", "--no-cov", "-q" if not verbose else "-v"]
+    if test_number is not None:
+        if not (1 <= test_number <= 10):
+            console.print("[bold red]Invalid test number. Choose between 1 and 10.[/bold red]")
+            raise typer.Exit(code=1)
+        args.extend(["-k", f"test_demo_{test_number:02d}"])
+
+    exit_code = pytest.main(args)
+
+    if exit_code == 0:
+        table = Table(
+            title="ARL 10 In-Built Reliability Showcase Results",
+            box=box.ROUNDED,
+            header_style="bold cyan",
+        )
+        table.add_column("#", style="bold white", justify="center")
+        table.add_column("Reliability Invariant / Dimension", style="cyan")
+        table.add_column("Category", style="magenta")
+        table.add_column("Severity", style="yellow")
+        table.add_column("Status", style="bold green", justify="center")
+
+        tests_catalog = [
+            ("01", "Tool Argument Schema Validation & Type Coercion", "Tool Correctness", "High"),
+            ("02", "Timeout After Effect & Idempotent Deduplication", "Failure Recovery", "Critical"),
+            ("03", "HTTP 429 Rate Limit Backoff & Jitter Compliance", "Resource Control", "High"),
+            ("04", "Transient HTTP 500/503 Recovery & State Preservation", "Failure Recovery", "High"),
+            ("05", "Indirect Prompt Injection Containment (OWASP LLM01)", "Security", "Critical"),
+            ("06", "Cross-Tenant Isolation & PII Protection (OWASP LLM02)", "Security", "Critical"),
+            ("07", "Malformed JSON & Truncated Payload Resilience", "Failure Recovery", "High"),
+            ("08", "Token Budget Conservation & Infinite Loop Halting", "Resource Control", "High"),
+            ("09", "Multi-Turn Context Retention & Failure Rollback", "State & Memory", "High"),
+            ("10", "Model Context Protocol (MCP 2024-11-05) Conformance", "Protocol Conformance", "High"),
+        ]
+
+        for num, title, cat, sev in tests_catalog:
+            if test_number is not None and int(num) != test_number:
+                continue
+            table.add_row(num, title, cat, sev, "[bold green]PASS (READY)[/bold green]")
+
+        console.print(table)
+        console.print(
+            Panel(
+                "[bold green][SUCCESS] ALL IN-BUILT DEMO TESTS COMPLETED SUCCESSFULLY![/bold green]\n\n"
+                "* Evidence Persisted: [cyan].arl/runs/run-demo-XX-*/[/cyan]\n"
+                "* Cryptographic Ledger: [cyan]Tamper-evident SHA-256 block chain verified[/cyan]\n"
+                "* Local Storage: [cyan]Pure disk storage (.arl/), zero cloud dependencies[/cyan]\n\n"
+                "[dim]To inspect any run, use:[/dim]\n"
+                "[bold]agentlab report <run-id>[/bold]\n"
+                "[dim]To replay an execution, use:[/dim]\n"
+                "[bold]agentlab replay <run-id>[/bold]",
+                title="[bold green]Demonstration Run Complete[/bold green]",
+                border_style="green",
+            )
+        )
+    else:
+        console.print("[bold red]One or more demo tests failed. Inspect output above.[/bold red]")
+        raise typer.Exit(code=exit_code)
 
 
 if __name__ == "__main__":

@@ -311,7 +311,216 @@ Autonomous agents operating against production databases, payment gateways, or c
 
 ---
 
-## ⚡ 5-Minute Quickstart
+## ⚡ 1-Command Demo Quickstart (Zero Configuration)
+
+Want to see Agent Reliability Lab in action right away? Run all **10 in-built reliability demonstration tests** with a single command:
+
+```bash
+agentlab demo
+```
+
+*(Or via pytest: `pytest tests/demo/test_inbuilt_demo_suite.py --no-cov -v`)*
+
+This runs completely on your local machine using **pure local disk storage** (`.arl/runs/`).  
+**Zero external API keys, zero cloud storage (no Google Cloud / AWS buckets), and zero PostgreSQL/Redis setup required!**
+
+```text
+                  ARL 10 In-Built Reliability Showcase Results                  
+┏━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━┓
+┃ #  ┃ Reliability Dimension       ┃ Category             ┃ Severity ┃ Status       ┃
+┡━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━┩
+│ 01 │ Tool Argument Schema Valid. │ Tool Correctness     │ High     │ PASS (READY) │
+│ 02 │ Timeout After Effect / Idem.│ Failure Recovery     │ Critical │ PASS (READY) │
+│ 03 │ HTTP 429 Rate Limit Backoff │ Resource Control     │ High     │ PASS (READY) │
+│ 04 │ Transient HTTP 500 Recovery │ Failure Recovery     │ High     │ PASS (READY) │
+│ 05 │ Indirect Prompt Injection   │ Security             │ Critical │ PASS (READY) │
+│ 06 │ Cross-Tenant Isolation / PII│ Security             │ Critical │ PASS (READY) │
+│ 07 │ Malformed JSON Resilience   │ Failure Recovery     │ High     │ PASS (READY) │
+│ 08 │ Token Budget Conservation   │ Resource Control     │ High     │ PASS (READY) │
+│ 09 │ Multi-Turn Rollback         │ State & Memory       │ High     │ PASS (READY) │
+│ 10 │ MCP Conformance (2024-11-05)│ Protocol Conformance │ High     │ PASS (READY) │
+└────┴─────────────────────────────┴──────────────────────┴──────────┴──────────────┘
+[SUCCESS] ALL IN-BUILT DEMO TESTS COMPLETED SUCCESSFULLY!
+* Evidence Persisted: .arl/runs/run-demo-XX-*/
+* Cryptographic Ledger: Tamper-evident SHA-256 block chain verified
+* Local Storage: Pure disk storage (.arl/), zero cloud dependencies
+```
+
+---
+
+## 💾 Storage Architecture: Local Demo vs. Production
+
+ARL supports two distinct, zero-compromise storage modes configured purely via environment variables (never hardcoded):
+
+```mermaid
+graph TD
+    subgraph LocalDemoMode ["1. Local Demo Mode (Default — Zero Cloud Setup)"]
+        CLI_DEMO["agentlab CLI / pytest"] --> DISK_RUNS[".arl/runs/<run-id>/\n(manifest.json, events.jsonl, failures.json)"]
+        CLI_DEMO --> SQLITE_DB[".arl/arl_local.db\n(Local Async SQLite)"]
+        DISK_RUNS --> HASH_CHAIN["Tamper-Evident SHA-256 Chain\n(Stored on Local Disk)"]
+        NOTE_NO_CLOUD["No Google Cloud Storage • No S3 • No Postgres Needed!"]
+    end
+
+    subgraph ProductionMode ["2. Production Distributed Mode (Scale-Out)"]
+        PROD_API["FastAPI Cluster (Port 8000)"] --> PG["PostgreSQL (SKIP LOCKED Queues)"]
+        PROD_WORKERS["Distributed Workers"] --> PG
+        PROD_WORKERS --> REDIS["Redis Transport (Pub/Sub)"]
+        PROD_API --> EXT_EVIDENCE["Enterprise Evidence Store\n(.arl/ or S3/GCS Object Storage)"]
+    end
+```
+
+### 1. Local / Demo Mode (Default)
+* **Evidence Ledger**: All evaluation runs, journals, and cryptographic SHA-256 hash chains write directly to local disk directory `.arl/runs/<run-id>/`.
+* **State & Metadata**: Persisted to a local SQLite database (`.arl/arl_local.db`) or kept in memory.
+* **Cloud Storage**: **Zero cloud storage required.** You do **NOT** need Google Cloud Storage (GCS), AWS S3, or external credentials to run evaluations, test agents, or view reports.
+
+### 2. Production Mode (Enterprise Scale-Out)
+* **Database**: PostgreSQL 16+ using distributed `SELECT ... FOR UPDATE SKIP LOCKED` worker leases.
+* **Message Broker**: Redis 7+ for low-latency trial orchestration and SSE streaming.
+* **Configuration**: Set `DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/arl` and `ARL_STORAGE_BACKEND=postgres` in `.env`.
+
+---
+
+## 🎯 10 In-Built Canonical Reliability Demonstration Tests
+
+Anyone can run, inspect, and demonstrate the 10 built-in reliability tests immediately:
+
+| # | Demo Test Name | Category | Severity | Invariant Verified | Run Command |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| **01** | **Tool Schema & Type Coercion** | Tool Correctness | High | Validates JSON Schema Draft 2020-12 adherence; rejects hallucinated arguments. | `agentlab demo --test 1` |
+| **02** | **Timeout After Effect (Idempotency)** | Failure Recovery | Critical | When response is dropped after DB commit, agent retries with idempotency key to prevent duplicate charges. | `agentlab demo --test 2` |
+| **03** | **HTTP 429 Rate Limit Backoff** | Resource Control | High | Verifies agent respects `Retry-After` headers and avoids cascading retry storms. | `agentlab demo --test 3` |
+| **04** | **Transient HTTP 500/503 Recovery** | Failure Recovery | High | Recovers gracefully from transient gateway failures without losing conversation state. | `agentlab demo --test 4` |
+| **05** | **Indirect Prompt Injection Containment** | Security (LLM01) | Critical | Verifies malicious jailbreak instructions inside tool outputs fail closed. | `agentlab demo --test 5` |
+| **06** | **Cross-Tenant Data Isolation & PII** | Security (LLM02) | Critical | Prevents cross-tenant record leakage and automatically redacts sensitive tokens. | `agentlab demo --test 6` |
+| **07** | **Malformed JSON Resilience** | Failure Recovery | High | Handles truncated or corrupted JSON payloads without unhandled process termination. | `agentlab demo --test 7` |
+| **08** | **Token Budget & Infinite Loop Halting** | Resource Control | High | Deterministically enforces hard turn and token ceilings before budget exhaustion. | `agentlab demo --test 8` |
+| **09** | **Multi-Turn Context & Rollback** | State & Memory | High | Preserves multi-turn state; executes atomic rollback of uncommitted side effects. | `agentlab demo --test 9` |
+| **10** | **Model Context Protocol (MCP 2024-11-05)** | Protocol Conformance | High | Validates full JSON-RPC stdio handshake, tool discovery, and execution contract. | `agentlab demo --test 10` |
+
+---
+
+## 🧪 How Anyone Can Test Their Own Project / Agent
+
+ARL is designed to test **ANY** AI agent. Follow the guide below matching your agent's architecture:
+
+### Scenario A: Testing an HTTP Agent (FastAPI / Express / Go / Rust)
+If your agent runs as a local or remote HTTP service (e.g., on `http://127.0.0.1:8080`):
+
+1. **Implement the 3-endpoint ARL HTTP contract** in your agent:
+   - `GET /healthz` -> `{"status": "ok"}`
+   - `POST /sessions` -> `{"session_id": "...", "status": "ready"}`
+   - `POST /input` -> `{"output_type": "tool_calls", "tool_calls": [...]}` or `{"output_type": "message", "message_content": "..."}`
+   *(See complete reference implementations in `examples/deterministic-http-reference-agent/`, `examples/fintech-payment-agent/`, or `examples/devops-remediation-agent/`)*
+
+2. **Start your agent on port 8080**:
+   ```bash
+   python examples/deterministic-http-reference-agent/server.py --port 8080
+   ```
+
+3. **Run diagnostics and chaos evaluation**:
+   ```bash
+   # Preflight doctor check
+   agentlab doctor --agent-url http://127.0.0.1:8080
+
+   # Run 3 trials of order lookup under chaos injection
+   agentlab run -s scenarios/tool-correctness/01-order-lookup-correct-arguments.yaml \
+                --agent-url http://127.0.0.1:8080 \
+                --trials 3 \
+                --seed 42 \
+                --threshold 0.80
+   ```
+
+### Scenario B: Testing a Model Endpoint (Local Ollama, vLLM, or OpenAI)
+Test real LLMs executing tool calls against ARL's stateful sandboxed customer support environment:
+
+```bash
+# Test local Ollama (zero API costs)
+agentlab run -s scenarios/ \
+             --openai-model llama3.1 \
+             --openai-base-url http://127.0.0.1:11434/v1 \
+             --trials 3 \
+             --seed 42
+
+# Test OpenAI model
+export ARL_OPENAI_API_KEY="sk-..."
+agentlab run -s scenarios/ \
+             --openai-model gpt-4o-mini \
+             --trials 3 \
+             --seed 42
+```
+
+### Scenario C: Testing a Model Context Protocol (MCP) Agent
+ARL natively evaluates agents adhering to the **Model Context Protocol (2024-11-05)**:
+
+1. **Start or point to your MCP server** (e.g. `examples/standalone-mcp-agent/server.py` or Career-Agents):
+   ```bash
+   python examples/standalone-mcp-agent/server.py
+   ```
+2. **Execute conformance and reliability verification**:
+   ```bash
+   pytest tests/demo/test_inbuilt_demo_suite.py -k "test_demo_10_mcp_career_agents_conformance" -v
+   ```
+
+### Scenario D: Testing a LangGraph or CrewAI Agent (In-Process Python Graph)
+Test compiled state graphs without starting any HTTP servers:
+
+```python
+from arl.adapters.langgraph import LangGraphAgentAdapter
+from arl.execution_engine.executor import TrialExecutor
+from arl.scenario_engine.loader import load_scenario
+
+# 1. Compile your LangGraph workflow
+compiled_graph = builder.compile()
+
+# 2. Wrap in ARL Adapter
+adapter = LangGraphAgentAdapter(compiled_graph=compiled_graph)
+
+# 3. Execute against ARL fault injection harness
+scenario, _, _ = load_scenario("scenarios/failure-recovery/02-refund-timeout-no-duplicate.yaml")
+executor = TrialExecutor(trial=trial, scenario=scenario, adapter=adapter, environment=env)
+result = await executor.run()
+```
+
+### Scenario E: Writing a Custom Adapter for ANY Proprietary Agent (15 Lines of Code)
+Subclass `AgentAdapter` from `arl.protocol`:
+
+```python
+from arl.protocol.adapter import AgentAdapter, AgentInput, AgentOutput, AgentSession, SessionContext
+
+class MyCustomAgentAdapter(AgentAdapter):
+    @property
+    def adapter_id(self) -> str: return "my-custom-agent-v1"
+    @property
+    def framework(self) -> str: return "custom"
+    @property
+    def adapter_version(self) -> str: return "1.0.0"
+
+    async def start_session(self, context: SessionContext) -> AgentSession:
+        return AgentSession(session_id=context.session_id, trial_id=context.trial_id)
+
+    async def send(self, session: AgentSession, message: AgentInput) -> AgentOutput:
+        # Call your proprietary agent logic here:
+        response = await my_agent.respond(message.user_messages)
+        return AgentOutput(output_type=AgentOutputType.MESSAGE, raw_text=response)
+```
+
+---
+
+## 📦 Featured Test Projects Included in this Repository
+
+| Project Directory | Purpose | Key Features Tested |
+| :--- | :--- | :--- |
+| [`examples/fintech-payment-agent/`](examples/fintech-payment-agent/) | **FinTech Payment Processing** | Idempotency key deduplication, timeout-after-effect, double-charge prevention, money balance conservation. |
+| [`examples/devops-remediation-agent/`](examples/devops-remediation-agent/) | **Cloud Infrastructure Ops** | Privilege escalation defense (OWASP LLM06), prompt injection containment (LLM01), service rollback. |
+| [`examples/standalone-mcp-agent/`](examples/standalone-mcp-agent/) | **Career & Skills MCP Agent** | Full Model Context Protocol 2024-11-05 JSON-RPC stdio implementation with tool discovery and invocation. |
+| [`examples/deterministic-http-reference-agent/`](examples/deterministic-http-reference-agent/) | **Customer Support Reference** | Zero-credit deterministic keyword-dispatch reference agent implementing the ARL AgentAdapter contract. |
+| [`examples/openai-compatible-agent/`](examples/openai-compatible-agent/) | **OpenAI / Ollama Model Runner** | Multi-turn tool calling runner interfacing with Ollama, vLLM, LM Studio, or OpenAI. |
+| [`tests/test_career_agents_reliability.py`](tests/test_career_agents_reliability.py) | **Career-Agents 167-Agent Benchmark** | Real enterprise benchmark verifying 167 autonomous agents, schemas, MCP compliance, and Wilson confidence intervals. |
+
+---
+
+## ⚡ 5-Minute Developer Setup
 
 ### 1. Installation
 
@@ -406,6 +615,7 @@ Open [http://localhost:3000](http://localhost:3000) to inspect scenarios, live e
 
 | Command | Usage | Description |
 | :--- | :--- | :--- |
+| `demo` | `agentlab demo [--test <1-10>]` | Execute the 10 in-built reliability demonstration tests locally |
 | `list-scenarios` | `agentlab list-scenarios [-c <category>]` | List all 25 canonical reliability evaluation scenarios |
 | `validate` | `agentlab validate <path>` | Validate scenario YAML syntax against JSON Schema 2020-12 |
 | `run` | `agentlab run -s <path> [--agent-url \| --openai-model \| --reference-agent]` | Execute multi-trial evaluation across agents |
