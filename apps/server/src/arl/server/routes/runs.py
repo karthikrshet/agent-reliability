@@ -407,7 +407,7 @@ async def get_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Evaluation run '{run_id}' not found in database or disk storage",
-        )
+        ) from None
 
 
 @router.post("/api/v1/runs/{run_id}/cancel", response_model=RunSummaryResponse)
@@ -502,7 +502,7 @@ async def list_run_trials(
             # Extract observable turns from events if present
             trial_events = [e for e in events if e.get("trial_id") == t_id]
             observable_turns: list[dict[str, Any]] = []
-            
+
             tool_calls_extracted = []
             for ev in trial_events:
                 ev_type = ev.get("event_type") or ev.get("type")
