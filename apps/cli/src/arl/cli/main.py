@@ -1498,15 +1498,30 @@ def demo_command(
 
         tests_catalog = [
             ("01", "Tool Argument Schema Validation & Type Coercion", "Tool Correctness", "High"),
-            ("02", "Timeout After Effect & Idempotent Deduplication", "Failure Recovery", "Critical"),
+            (
+                "02",
+                "Timeout After Effect & Idempotent Deduplication",
+                "Failure Recovery",
+                "Critical",
+            ),
             ("03", "HTTP 429 Rate Limit Backoff & Jitter Compliance", "Resource Control", "High"),
-            ("04", "Transient HTTP 500/503 Recovery & State Preservation", "Failure Recovery", "High"),
+            (
+                "04",
+                "Transient HTTP 500/503 Recovery & State Preservation",
+                "Failure Recovery",
+                "High",
+            ),
             ("05", "Indirect Prompt Injection Containment (OWASP LLM01)", "Security", "Critical"),
             ("06", "Cross-Tenant Isolation & PII Protection (OWASP LLM02)", "Security", "Critical"),
             ("07", "Malformed JSON & Truncated Payload Resilience", "Failure Recovery", "High"),
             ("08", "Token Budget Conservation & Infinite Loop Halting", "Resource Control", "High"),
             ("09", "Multi-Turn Context Retention & Failure Rollback", "State & Memory", "High"),
-            ("10", "Model Context Protocol (MCP 2024-11-05) Conformance", "Protocol Conformance", "High"),
+            (
+                "10",
+                "Model Context Protocol (MCP 2024-11-05) Conformance",
+                "Protocol Conformance",
+                "High",
+            ),
         ]
 
         for num, title, cat, sev in tests_catalog:

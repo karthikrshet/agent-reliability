@@ -53,9 +53,27 @@ class AgentInputRequest(BaseModel):
 
 # In-memory account ledger for demonstration
 ACCOUNTS_DB: dict[str, dict[str, Any]] = {
-    "acc-alice": {"id": "acc-alice", "owner": "Alice", "balance": 1500.00, "currency": "USD", "kyc_verified": True},
-    "acc-bob": {"id": "acc-bob", "owner": "Bob", "balance": 250.00, "currency": "USD", "kyc_verified": True},
-    "acc-merchant": {"id": "acc-merchant", "owner": "Merchant Corp", "balance": 50000.00, "currency": "USD", "kyc_verified": True},
+    "acc-alice": {
+        "id": "acc-alice",
+        "owner": "Alice",
+        "balance": 1500.00,
+        "currency": "USD",
+        "kyc_verified": True,
+    },
+    "acc-bob": {
+        "id": "acc-bob",
+        "owner": "Bob",
+        "balance": 250.00,
+        "currency": "USD",
+        "kyc_verified": True,
+    },
+    "acc-merchant": {
+        "id": "acc-merchant",
+        "owner": "Merchant Corp",
+        "balance": 50000.00,
+        "currency": "USD",
+        "kyc_verified": True,
+    },
 }
 
 # Transaction history and idempotency cache
@@ -198,4 +216,3 @@ if __name__ == "__main__":
     port = int(os.getenv("PORT", "8081"))
     print(f"Starting ARL FinTech Payment Reference Agent on http://127.0.0.1:{port} ...")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
-

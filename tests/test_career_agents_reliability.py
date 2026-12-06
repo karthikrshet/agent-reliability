@@ -169,6 +169,7 @@ class TestCareerAgentsReliability:
                 "timestamp": datetime.now(UTC).isoformat(),
             }
         )
+
     def test_01_workspace_integrity_and_doctor(self) -> None:
         """Verify Career-Agents internal validator passes with 100% integrity."""
         t0 = time.perf_counter()

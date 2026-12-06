@@ -488,13 +488,19 @@ Subclass `AgentAdapter` from `arl.protocol`:
 ```python
 from arl.protocol.adapter import AgentAdapter, AgentInput, AgentOutput, AgentSession, SessionContext
 
+
 class MyCustomAgentAdapter(AgentAdapter):
     @property
-    def adapter_id(self) -> str: return "my-custom-agent-v1"
+    def adapter_id(self) -> str:
+        return "my-custom-agent-v1"
+
     @property
-    def framework(self) -> str: return "custom"
+    def framework(self) -> str:
+        return "custom"
+
     @property
-    def adapter_version(self) -> str: return "1.0.0"
+    def adapter_version(self) -> str:
+        return "1.0.0"
 
     async def start_session(self, context: SessionContext) -> AgentSession:
         return AgentSession(session_id=context.session_id, trial_id=context.trial_id)
