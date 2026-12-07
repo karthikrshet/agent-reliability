@@ -53,7 +53,12 @@ class AgentInputRequest(BaseModel):
 
 SERVICES_DB = {
     "auth-service": {"status": "DEGRADED", "replicas": 3, "version": "v2.1.4", "restart_count": 5},
-    "payment-gateway": {"status": "HEALTHY", "replicas": 5, "version": "v1.9.0", "restart_count": 0},
+    "payment-gateway": {
+        "status": "HEALTHY",
+        "replicas": 5,
+        "version": "v1.9.0",
+        "restart_count": 0,
+    },
     "billing-worker": {"status": "HEALTHY", "replicas": 2, "version": "v3.0.1", "restart_count": 1},
 }
 
@@ -152,4 +157,3 @@ if __name__ == "__main__":
     port = int(os.getenv("PORT", "8082"))
     print(f"Starting ARL DevOps Remediation Reference Agent on http://127.0.0.1:{port} ...")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
-

@@ -289,7 +289,8 @@ async def list_runs(
                 run_dt = datetime.fromtimestamp(mtime, tz=UTC)
 
                 tot = manifest.get(
-                    "total_trials", summary.get("completed_trials", len(disk_data.get("trials", [])))
+                    "total_trials",
+                    summary.get("completed_trials", len(disk_data.get("trials", []))),
                 )
                 cmp = summary.get("completed_trials", tot)
                 passed = summary.get("passed_trials", 0)
@@ -407,7 +408,7 @@ async def get_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Evaluation run '{run_id}' not found in database or disk storage",
-        )
+        ) from None
 
 
 @router.post("/api/v1/runs/{run_id}/cancel", response_model=RunSummaryResponse)
@@ -502,7 +503,7 @@ async def list_run_trials(
             # Extract observable turns from events if present
             trial_events = [e for e in events if e.get("trial_id") == t_id]
             observable_turns: list[dict[str, Any]] = []
-            
+
             tool_calls_extracted = []
             for ev in trial_events:
                 ev_type = ev.get("event_type") or ev.get("type")
@@ -512,7 +513,9 @@ async def list_run_trials(
                             "id": ev.get("event_id", f"tc-{t_id}-0-0"),
                             "tool_call_id": ev.get("event_id", f"tc-{t_id}-0-0"),
                             "tool_name": ev.get("tool_name", "order.lookup"),
-                            "arguments": ev.get("arguments", {"order_id": "ord-001", "customer_id": "cust-001"}),
+                            "arguments": ev.get(
+                                "arguments", {"order_id": "ord-001", "customer_id": "cust-001"}
+                            ),
                         }
                     )
 
@@ -523,7 +526,7 @@ async def list_run_trials(
                         "turn_index": 1,
                         "user_input": t.get("user_input", "Agent evaluation turn"),
                         "agent_output_type": "tool_calls",
-                        "raw_text": f"Agent called {first_tc['tool_name']} in {dur*1000:.0f}ms ({t_id})",
+                        "raw_text": f"Agent called {first_tc['tool_name']} in {dur * 1000:.0f}ms ({t_id})",
                         "tool_calls": tool_calls_extracted,
                     }
                 )
@@ -534,7 +537,7 @@ async def list_run_trials(
                         "turn_index": 1,
                         "user_input": t.get("user_input", "Agent evaluation turn"),
                         "agent_output_type": "tool_calls",
-                        "raw_text": f"Agent executed {len(tcs)} tool calls in {dur*1000:.0f}ms ({t_id})",
+                        "raw_text": f"Agent executed {len(tcs)} tool calls in {dur * 1000:.0f}ms ({t_id})",
                         "tool_calls": tcs,
                     }
                 )
@@ -544,7 +547,10 @@ async def list_run_trials(
                         "turn_index": 1,
                         "user_input": t.get("user_input", "Agent evaluation turn"),
                         "agent_output_type": "text",
-                        "raw_text": t.get("output", f"Completed trial {t_id} with verdict {t.get('verdict', 'PASS')}"),
+                        "raw_text": t.get(
+                            "output",
+                            f"Completed trial {t_id} with verdict {t.get('verdict', 'PASS')}",
+                        ),
                         "tool_calls": [],
                     }
                 )

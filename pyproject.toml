@@ -78,7 +78,7 @@ dev-dependencies = [
   "hypothesis>=6.115",
   "ruff>=0.8",
   "mypy>=1.13",
-  "sqlalchemy[mypy]>=2.0",
+  "sqlalchemy>=2.0",
   "testcontainers[postgres,redis]>=4.8",
   "respx>=0.22",
   "faker>=33.0",
@@ -172,7 +172,9 @@ check_untyped_defs = true
 disallow_untyped_decorators = true
 no_implicit_optional = true
 strict_optional = true
-plugins = ["sqlalchemy.ext.mypy.plugin", "pydantic.mypy"]
+# SQLAlchemy 2.1 removed its mypy plugin; the models use Mapped[] annotations,
+# which type-check without it.
+plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 module = ["alembic.*", "testcontainers.*", "redis.*", "jsonschema.*", "yaml.*", "jmespath.*"]
@@ -215,6 +217,9 @@ markers = [
 # ---------------------------------------------------------------------------
 [tool.coverage.run]
 branch = true
+# SQLAlchemy's async engine runs database calls in greenlets; without this,
+# coverage stops tracing a route after its first await on the session.
+concurrency = ["greenlet", "thread"]
 source = ["packages", "apps", "adapters", "environments"]
 omit = ["*/tests/*", "*/alembic/*", "*/migrations/*"]
 

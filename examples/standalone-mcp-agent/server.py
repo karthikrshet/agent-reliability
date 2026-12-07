@@ -26,7 +26,13 @@ CAREER_CATALOG = [
         "id": "role-ai-eval",
         "title": "AI Agent Evaluation Specialist",
         "division": "AI / ML",
-        "required_skills": ["python", "prompt_engineering", "eval_harness", "fault_injection", "mcp"],
+        "required_skills": [
+            "python",
+            "prompt_engineering",
+            "eval_harness",
+            "fault_injection",
+            "mcp",
+        ],
         "level": "Staff",
     },
     {
@@ -54,11 +60,14 @@ def list_tools() -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Keyword to search (e.g. 'python', 'ai', 'reliability')"},
-                    "division": {"type": "string", "description": "Optional division filter"}
+                    "query": {
+                        "type": "string",
+                        "description": "Keyword to search (e.g. 'python', 'ai', 'reliability')",
+                    },
+                    "division": {"type": "string", "description": "Optional division filter"},
                 },
-                "required": ["query"]
-            }
+                "required": ["query"],
+            },
         },
         {
             "name": "assess_readiness",
@@ -67,10 +76,14 @@ def list_tools() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "role_id": {"type": "string", "description": "Target role ID"},
-                    "skills": {"type": "array", "items": {"type": "string"}, "description": "Candidate skills list"}
+                    "skills": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Candidate skills list",
+                    },
                 },
-                "required": ["role_id", "skills"]
-            }
+                "required": ["role_id", "skills"],
+            },
         },
         {
             "name": "recommend_skills",
@@ -79,11 +92,15 @@ def list_tools() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "role_id": {"type": "string", "description": "Target role ID"},
-                    "current_skills": {"type": "array", "items": {"type": "string"}, "description": "Current skills"}
+                    "current_skills": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Current skills",
+                    },
                 },
-                "required": ["role_id", "current_skills"]
-            }
-        }
+                "required": ["role_id", "current_skills"],
+            },
+        },
     ]
 
 
@@ -96,7 +113,11 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             if division and role["division"].lower() != str(division).lower():
                 continue
             skills_str = " ".join(role["required_skills"]).lower()
-            if query in role["title"].lower() or query in skills_str or query in role["division"].lower():
+            if (
+                query in role["title"].lower()
+                or query in skills_str
+                or query in role["division"].lower()
+            ):
                 results.append(role)
         return {"matches": results, "total": len(results)}
 
@@ -115,7 +136,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "role_title": matched_role["title"],
             "readiness_score": round(score, 2),
             "matched_skills": overlap,
-            "missing_skills": [s for s in req if s not in candidate_skills]
+            "missing_skills": [s for s in req if s not in candidate_skills],
         }
 
     if name == "recommend_skills":
@@ -129,7 +150,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return {
             "role_id": role_id,
             "recommended_skills": missing,
-            "priority": "HIGH" if len(missing) > 2 else "MODERATE"
+            "priority": "HIGH" if len(missing) > 2 else "MODERATE",
         }
 
     raise KeyError(f"Unknown tool name: {name}")
@@ -154,15 +175,11 @@ def main() -> None:
                     "result": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "standalone-career-mcp-agent", "version": "1.0.0"}
-                    }
+                        "serverInfo": {"name": "standalone-career-mcp-agent", "version": "1.0.0"},
+                    },
                 }
             elif method == "tools/list":
-                resp = {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"tools": list_tools()}
-                }
+                resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": list_tools()}}
             elif method == "tools/call":
                 tool_name = params.get("name", "")
                 args = params.get("arguments", {})
@@ -172,14 +189,14 @@ def main() -> None:
                     "id": req_id,
                     "result": {
                         "content": [{"type": "text", "text": json.dumps(tool_res)}],
-                        "isError": "error" in tool_res
-                    }
+                        "isError": "error" in tool_res,
+                    },
                 }
             else:
                 resp = {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "error": {"code": -32601, "message": f"Method not found: {method}"}
+                    "error": {"code": -32601, "message": f"Method not found: {method}"},
                 }
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
@@ -187,7 +204,7 @@ def main() -> None:
             err_resp = {
                 "jsonrpc": "2.0",
                 "id": req.get("id") if "req" in locals() else None,
-                "error": {"code": -32601, "message": str(ke)}
+                "error": {"code": -32601, "message": str(ke)},
             }
             sys.stdout.write(json.dumps(err_resp) + "\n")
             sys.stdout.flush()
@@ -195,7 +212,7 @@ def main() -> None:
             err_resp = {
                 "jsonrpc": "2.0",
                 "id": req.get("id") if "req" in locals() else None,
-                "error": {"code": -32603, "message": f"Internal error: {e}"}
+                "error": {"code": -32603, "message": f"Internal error: {e}"},
             }
             sys.stdout.write(json.dumps(err_resp) + "\n")
             sys.stdout.flush()

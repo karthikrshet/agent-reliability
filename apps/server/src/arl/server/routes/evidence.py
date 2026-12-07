@@ -114,14 +114,23 @@ async def get_run_report(
     disk_trials = disk_data.get("trials") or []
 
     verdict_str = summary.get("verdict") or manifest.get("verdict", "READY")
-    if verdict_str == "READY":
-        readiness_verdict = ReadinessVerdict.READY
-    elif verdict_str == "NOT_READY":
-        readiness_verdict = ReadinessVerdict.NOT_READY
-    elif verdict_str == "NON_PRODUCTION_REFERENCE":
-        readiness_verdict = ReadinessVerdict.NON_PRODUCTION_REFERENCE
-    else:
+    # Reference runs carry no production verdict (aggregator policy rule 0): they are
+    # stored as NON_PRODUCTION_REFERENCE and graded INSUFFICIENT_EVIDENCE.
+    is_reference_only = bool(manifest.get("reference_only", False)) or (
+        verdict_str == "NON_PRODUCTION_REFERENCE"
+    )
+    if is_reference_only:
         readiness_verdict = ReadinessVerdict.INSUFFICIENT_EVIDENCE
+        verdict_reason = (
+            "NON_PRODUCTION_REFERENCE: Evaluation run executed using local deterministic "
+            "reference mock infrastructure and cannot produce a production readiness verdict."
+        )
+    else:
+        readiness_verdict = {
+            "READY": ReadinessVerdict.READY,
+            "NOT_READY": ReadinessVerdict.NOT_READY,
+        }.get(verdict_str, ReadinessVerdict.INSUFFICIENT_EVIDENCE)
+        verdict_reason = f"Evaluation completed with readiness verdict: {verdict_str}"
 
     completed_trials = summary.get(
         "completed_trials", manifest.get("total_trials", len(disk_trials))
@@ -152,8 +161,8 @@ async def get_run_report(
         total_cost_usd=0.0,
         category_summaries={},
         critical_findings=[],
-        verdict_reason=f"Evaluation completed with readiness verdict: {verdict_str}",
-        is_reference_only=manifest.get("reference_only", False),
+        verdict_reason=verdict_reason,
+        is_reference_only=is_reference_only,
     )
 
     collector = EvidenceCollector()

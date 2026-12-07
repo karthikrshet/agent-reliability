@@ -11,19 +11,18 @@ Agent Reliability Lab (ARL) evaluation principles:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
-
-import pytest
-
-import hashlib
 import time
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
 
 from arl.evidence.disk_store import persist_run_to_disk
 from arl.grading_engine.stats import compute_wilson_score_interval
@@ -74,8 +73,9 @@ def _create_mcp_client() -> subprocess.Popen[str]:
 )
 class TestCareerAgentsReliability:
     _run_id: str = ""
-    _trials: list[dict[str, Any]] = []
-    _events: list[dict[str, Any]] = []
+    # Shared across the ordered tests in this class on purpose.
+    _trials: ClassVar[list[dict[str, Any]]] = []
+    _events: ClassVar[list[dict[str, Any]]] = []
     _chain_hash: str = "0" * 64
 
     @classmethod
@@ -169,6 +169,7 @@ class TestCareerAgentsReliability:
                 "timestamp": datetime.now(UTC).isoformat(),
             }
         )
+
     def test_01_workspace_integrity_and_doctor(self) -> None:
         """Verify Career-Agents internal validator passes with 100% integrity."""
         t0 = time.perf_counter()

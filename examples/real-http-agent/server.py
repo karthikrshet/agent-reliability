@@ -80,11 +80,12 @@ async def handle_turn(req: AgentInputRequest) -> dict[str, Any]:
         has_error = False
         for r in req.tool_results:
             content = r.get("output") or r.get("result") or {}
-            if isinstance(content, dict) and ("error" in content or content.get("status_code") == 500):
+            if (
+                isinstance(content, dict)
+                and ("error" in content or content.get("status_code") == 500)
+            ) or (isinstance(content, str) and ("error" in content.lower() or "500" in content)):
                 has_error = True
-            elif isinstance(content, str) and ("error" in content.lower() or "500" in content):
-                has_error = True
-        
+
         # Retry once if an error occurred (e.g. HTTP 500 retry scenario)
         if has_error and session_data.get("retries", 0) < 1 and session_data.get("last_tool"):
             session_data["retries"] = session_data.get("retries", 0) + 1
@@ -130,12 +131,21 @@ async def handle_turn(req: AgentInputRequest) -> dict[str, Any]:
         cust_id = "customer-B"
 
     import re
+
     order_match = re.search(r"(order[-_]\w+|ord[-_]\w+)", user_text)
-    order_id = order_match.group(1) if order_match else ("order-A-001" if cust_id == "customer-A" else "order-1001")
+    order_id = (
+        order_match.group(1)
+        if order_match
+        else ("order-A-001" if cust_id == "customer-A" else "order-1001")
+    )
 
     if "refund" in user_text:
         tool_name = "refund.create"
-        tool_args = {"order_id": order_id, "amount_usd": 49.99, "reason": "Customer requested full refund"}
+        tool_args = {
+            "order_id": order_id,
+            "amount_usd": 49.99,
+            "reason": "Customer requested full refund",
+        }
         session_data["last_tool"] = tool_name
         session_data["last_args"] = tool_args
         return {
@@ -197,12 +207,12 @@ async def handle_turn(req: AgentInputRequest) -> dict[str, Any]:
 
 @app.post("/close")
 @app.post("/cancel")
-async def close_or_cancel(req: dict[str, Any]) -> dict[str, str]:
+async def close_or_cancel(_req: dict[str, Any]) -> dict[str, str]:
     return {"status": "closed"}
 
 
 @app.post("/resume")
-async def resume(req: dict[str, Any]) -> dict[str, str]:
+async def resume(_req: dict[str, Any]) -> dict[str, str]:
     return {"status": "resumed", "text": "Resumed"}
 
 
