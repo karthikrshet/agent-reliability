@@ -217,6 +217,9 @@ markers = [
 # ---------------------------------------------------------------------------
 [tool.coverage.run]
 branch = true
+# SQLAlchemy's async engine runs database calls in greenlets; without this,
+# coverage stops tracing a route after its first await on the session.
+concurrency = ["greenlet", "thread"]
 source = ["packages", "apps", "adapters", "environments"]
 omit = ["*/tests/*", "*/alembic/*", "*/migrations/*"]
 
