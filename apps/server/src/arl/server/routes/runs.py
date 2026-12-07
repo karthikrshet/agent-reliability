@@ -404,11 +404,18 @@ async def get_run(
             started_at=run_dt,
             completed_at=run_dt,
         )
-    except Exception:
+    except FileNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Evaluation run '{run_id}' not found in database or disk storage",
         ) from None
+    except (OSError, ValueError) as err:
+        # Corrupt or unreadable evidence (json.JSONDecodeError is a ValueError) is a
+        # server-side problem, not a missing run; reporting it as 404 would hide it.
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Stored evidence for run '{run_id}' is unreadable: {type(err).__name__}",
+        ) from err
 
 
 @router.post("/api/v1/runs/{run_id}/cancel", response_model=RunSummaryResponse)
