@@ -1,34 +1,116 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "agent-reliability-lab"
-version = "0.1.0"
-description = "Deterministic fault injection, statistical verification, and production readiness evaluation platform for tool-using AI agents"
+version = "1.0.0"
+description = "Break your AI agent before production does: tests for tool-using agents, with broken tools, exact rules and evidence"
 requires-python = ">=3.12"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "packages/evidence/src/arl/evidence/viewer/fonts/*.txt"]
 authors = [{ name = "Karthik Rajesh Shet", email = "kartikrshet@gmail.com" }]
 keywords = [
   "ai-agents",
   "agent-evaluation",
+  "agent-testing",
+  "llm",
+  "tool-calling",
   "reliability",
   "fault-injection",
+  "chaos-engineering",
   "mcp-server",
-  "nextjs15",
-  "fastapi",
-  "statistical-testing",
-  "wilson-score",
-  "tamper-evident",
-  "production-readiness",
-  "llm-security",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
+  "Environment :: Console",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Testing",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
-  "Topic :: Security",
 ]
+dependencies = [
+  "httpx>=0.28",
+  "jmespath>=1.0",
+  "jsonschema>=4.23",
+  "pydantic>=2.9",
+  "pyyaml>=6.0.2",
+  "rich>=13.7",
+  "typer>=0.15",
+]
+
+[project.optional-dependencies]
+server = [
+  "aiosqlite>=0.20",
+  "asyncpg>=0.30",
+  "fastapi>=0.120",
+  "sqlalchemy[asyncio]>=2.0.38",
+  "starlette>=0.48",
+  "uvicorn>=0.32",
+]
+
+[project.scripts]
+agentlab = "arl.cli.main:app"
+arl-mcp = "arl.mcp.server:main"
+arl-worker = "arl.worker.main:run"
+
+[project.urls]
+Homepage = "https://github.com/karthikrshet/agent-reliability"
+Demo = "https://karthikrshet.github.io/agent-reliability/"
+Changelog = "https://github.com/karthikrshet/agent-reliability/blob/main/CHANGELOG.md"
+
+# The repository is split into small packages that share the namespace "arl". Users get one: this
+# collects them, together with the scenarios.
+[tool.hatch.build.targets.wheel]
+only-include = [
+  "packages/core/src/arl",
+  "packages/protocol/src/arl",
+  "packages/scenario-engine/src/arl",
+  "packages/fault-engine/src/arl",
+  "packages/execution-engine/src/arl",
+  "packages/grading-engine/src/arl",
+  "packages/evidence/src/arl",
+  "packages/runner/src/arl",
+  "environments/customer-support/src/arl",
+  "adapters/reference/src/arl",
+  "adapters/http/src/arl",
+  "adapters/openai-agents/src/arl",
+  "adapters/langgraph/src/arl",
+  "adapters/crewai/src/arl",
+  "apps/worker/src/arl",
+  "apps/server/src/arl",
+  "apps/cli/src/arl",
+  "apps/mcp/src/arl",
+  "scenarios",
+]
+
+[tool.hatch.build.targets.wheel.sources]
+"packages/core/src" = ""
+"packages/protocol/src" = ""
+"packages/scenario-engine/src" = ""
+"packages/fault-engine/src" = ""
+"packages/execution-engine/src" = ""
+"packages/grading-engine/src" = ""
+"packages/evidence/src" = ""
+"packages/runner/src" = ""
+"environments/customer-support/src" = ""
+"adapters/reference/src" = ""
+"adapters/http/src" = ""
+"adapters/openai-agents/src" = ""
+"adapters/langgraph/src" = ""
+"adapters/crewai/src" = ""
+"apps/worker/src" = ""
+"apps/server/src" = ""
+"apps/cli/src" = ""
+"apps/mcp/src" = ""
+"scenarios" = "arl/runner/scenarios"
+
+[tool.hatch.build.targets.sdist]
+include = ["/packages/*/src", "/adapters/*/src", "/environments/*/src", "/apps/*/src", "/scenarios"]
+exclude = ["/apps/dashboard"]
 
 [tool.uv.workspace]
 members = [
@@ -39,6 +121,7 @@ members = [
   "packages/execution-engine",
   "packages/grading-engine",
   "packages/evidence",
+  "packages/runner",
   "environments/customer-support",
   "adapters/reference",
   "adapters/http",
@@ -69,19 +152,20 @@ arl-worker = { workspace = true }
 arl-server = { workspace = true }
 arl-cli = { workspace = true }
 arl-mcp = { workspace = true }
+arl-runner = { workspace = true }
 
 [tool.uv]
-dev-dependencies = [
+# In the workspace the single packages are installed, so this collection of them is not
+package = false
+
+[dependency-groups]
+dev = [
+  "hypothesis>=6.115",
+  "mypy>=1.13",
   "pytest>=8.3",
   "pytest-asyncio>=0.24",
   "pytest-cov>=6.0",
-  "hypothesis>=6.115",
   "ruff>=0.8",
-  "mypy>=1.13",
-  "sqlalchemy>=2.0",
-  "testcontainers[postgres,redis]>=4.8",
-  "respx>=0.22",
-  "faker>=33.0",
 ]
 
 # ---------------------------------------------------------------------------
@@ -142,6 +226,7 @@ ignore = [
 "**/tests/**" = ["S101", "ANN", "PLR2004", "PT", "ARG", "TRY", "SLF001"]
 "**/migrations/**" = ["ANN", "I"]
 "**/alembic/**" = ["ANN", "I", "E402"]
+"examples/**" = ["S603", "ARG001", "RUF012"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["arl"]
@@ -158,7 +243,7 @@ skip-magic-trailing-comma = false
 python_version = "3.12"
 strict = true
 explicit_package_bases = true
-mypy_path = "packages/core/src:packages/protocol/src:packages/scenario-engine/src:packages/fault-engine/src:packages/execution-engine/src:packages/grading-engine/src:packages/evidence/src:environments/customer-support/src:adapters/reference/src:adapters/http/src:adapters/openai-agents/src:adapters/langgraph/src:adapters/crewai/src:apps/worker/src:apps/server/src:apps/cli/src:apps/mcp/src"
+mypy_path = "packages/core/src:packages/protocol/src:packages/scenario-engine/src:packages/fault-engine/src:packages/execution-engine/src:packages/grading-engine/src:packages/evidence/src:packages/runner/src:environments/customer-support/src:adapters/reference/src:adapters/http/src:adapters/openai-agents/src:adapters/langgraph/src:adapters/crewai/src:apps/worker/src:apps/server/src:apps/cli/src:apps/mcp/src"
 warn_return_any = true
 warn_unused_configs = true
 warn_redundant_casts = true
@@ -177,7 +262,7 @@ strict_optional = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*", "testcontainers.*", "redis.*", "jsonschema.*", "yaml.*", "jmespath.*"]
+module = ["jsonschema.*", "yaml.*", "jmespath.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------------------

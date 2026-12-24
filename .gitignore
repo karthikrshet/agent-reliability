@@ -30,8 +30,6 @@ venv/
 env/
 ENV/
 
-# uv
-uv.lock
 .python-version
 
 # ─────────────────────────────────────────────
@@ -116,3 +114,8 @@ benchmark/reports/local/
 sbom.json
 sbom.spdx
 scratch/
+
+# Demo page and reports that agentlab writes
+/site/
+/run-*.html
+/scenarios-fuzzed/
