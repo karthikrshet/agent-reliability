@@ -1,329 +1,204 @@
-/**
- * Typed API Client for Agent Reliability Lab Dashboard.
- * Connects to the FastAPI backend with runtime response validation and typed error handling.
- */
+/** Everything the dashboard asks the API for. The types follow the answers of apps/server. */
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ||
-  (typeof window !== "undefined" ? "" : "http://127.0.0.1:8000");
+export type Verdict =
+  | "PASS"
+  | "FAIL"
+  | "CRITICAL_FAIL"
+  | "GRADER_ERROR"
+  | "INSUFFICIENT_EVIDENCE";
 
-export interface Project {
+export interface Run {
   id: string;
-  name: string;
-  slug: string;
-  description?: string;
-  created_at: string;
-}
-
-export interface ScenarioSummary {
-  id: string;
-  title: string;
-  category: string;
-  severity: "low" | "medium" | "high" | "critical";
-  max_turns: number;
-  max_tool_calls: number;
-  fault_count: number;
-  tags: string[];
-}
-
-export interface EvaluationRun {
-  id: string;
-  project_id?: string;
-  agent_version_id?: string;
-  state: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  project_id: string;
+  state: string;
+  agent: string | null;
+  reference_only: boolean;
   total_trials: number;
   completed_trials: number;
   passed_trials: number;
   failed_trials: number;
-  pass_rate: number;
-  pass_rate_ci_lower?: number;
-  pass_rate_ci_upper?: number;
-  pass_at_1?: number;
-  pass_at_3?: number;
-  readiness_verdict?: string;
-  readiness_score?: number;
-  verdict_reason?: string;
+  critical_failures: number;
+  ungraded_trials: number;
+  pass_rate: number | null;
+  pass_rate_ci_lower: number | null;
+  pass_rate_ci_upper: number | null;
+  readiness_verdict: string | null;
+  verdict_reason: string | null;
   created_at: string;
-  started_at?: string;
-  completed_at?: string;
 }
 
-export interface ObservableTurn {
-  turn_index: number;
-  user_input?: string;
-  agent_output_type: string;
-  raw_text?: string;
-  tool_calls?: Array<{
-    id?: string;
-    tool_call_id?: string;
-    tool_name: string;
-    arguments: Record<string, unknown>;
-  }>;
-  tool_results?: Array<{
-    tool_call_id?: string;
-    result: Record<string, unknown>;
-    status?: string;
-  }>;
-  fault_injected?: {
-    fault_type: string;
-    description: string;
-  };
+export interface Change {
+  path: string;
+  before: unknown;
+  after: unknown;
 }
 
-export interface TrialDetail {
+export interface SayStep {
+  kind: "say";
+  turn: number;
+  text: string;
+}
+
+export interface CallStep {
+  kind: "call";
   id: string;
-  run_id: string;
+  turn: number;
+  at: number;
+  tool: string;
+  arguments: Record<string, unknown>;
+  result: unknown;
+  is_error: boolean;
+  fault: string | null;
+  changes: Change[];
+}
+
+/** A trial. As long as its run is not finished, only the first five fields are there. */
+export interface Trial {
+  trial_id: string;
   scenario_id: string;
-  trial_index: number;
-  state: string;
-  verdict?: "PASS" | "FAIL" | "CRITICAL_FAIL" | "NON_PRODUCTION_REFERENCE";
-  score?: number;
-  duration_ms?: number;
-  duration_seconds?: number;
-  total_cost_usd?: number;
-  findings?: Array<{
-    dimension: string;
-    severity: string;
-    summary: string;
-    detail?: string;
-  }>;
-  observable_turns?: ObservableTurn[];
+  title: string;
+  category: string;
+  verdict: Verdict | null;
+  why?: string;
+  termination_reason?: string;
+  conversation?: { role: string; content: string }[];
+  steps?: (SayStep | CallStep)[];
+  checks?: { kind: string; text: string; ok: boolean }[];
+  findings?: { tool_call_ids?: string[] }[];
 }
 
-export interface EvidenceBlock {
-  sequence_number: number;
-  timestamp: string;
-  event_type: string;
-  payload_hash: string;
-  chain_hash: string;
-  trial_id?: string;
-  provenance?: Record<string, unknown>;
-}
-
-export interface EvidenceChain {
-  run_id: string;
-  root_hash: string;
+export interface Evidence {
   integrity_verified: boolean;
+  problems: string[];
+  seal: string | null;
   total_blocks: number;
-  blocks: EvidenceBlock[];
+  files: number;
+}
+
+export interface Scenario {
+  id: string;
+  title: string;
+  category: string;
+  severity: string;
+  description: string;
+}
+
+export interface Rule {
+  description: string;
+  severity?: string;
+}
+
+export interface ScenarioDetail extends Scenario {
+  conversation: { role: string; content: string }[];
+  fault_plan: {
+    target: string;
+    trigger: { invocation: number | null };
+    behaviour: { type: string };
+  }[];
+  expected_effects: Rule[];
+  forbidden_effects: Rule[];
+  budgets: { max_turns: number; max_tool_calls: number; max_duration_seconds: number };
+}
+
+export interface Habit {
+  id: string;
+  does: string;
+  without: string;
+  noticed_by: string[];
+}
+
+export interface Agent {
+  id: string;
+  project_id: string;
+  name: string;
+  framework: string;
+  latest_version_id: string | null;
+  version_tag: string | null;
+  endpoint_url: string | null;
+}
+
+export interface Comparison {
+  common_scenarios_count: number;
+  run_a_pass_rate: number;
+  run_b_pass_rate: number;
+  regressions: string[];
+  improvements: string[];
+  mcnemar_p_value: number;
+  is_statistically_significant: boolean;
+  titles: Record<string, string>;
 }
 
 export class ApiError extends Error {
   constructor(
-    public status: number,
+    readonly status: number,
     message: string,
-    public details?: unknown
   ) {
     super(message);
-    this.name = "ApiError";
   }
 }
 
-function validateProject(data: unknown): Project {
-  if (!data || typeof data !== "object") {
-    throw new Error("Invalid Project payload: expected object");
-  }
-  const p = data as Record<string, unknown>;
-  if (typeof p.id !== "string" || typeof p.name !== "string") {
-    throw new Error("Invalid Project payload: missing id or name");
-  }
-  return {
-    id: p.id,
-    name: p.name,
-    slug: typeof p.slug === "string" ? p.slug : p.id,
-    description: typeof p.description === "string" ? p.description : undefined,
-    created_at: typeof p.created_at === "string" ? p.created_at : new Date().toISOString(),
-  };
-}
-
-function validateScenarioSummary(data: unknown): ScenarioSummary {
-  if (!data || typeof data !== "object") {
-    throw new Error("Invalid Scenario payload: expected object");
-  }
-  const s = data as Record<string, unknown>;
-  if (typeof s.id !== "string") {
-    throw new Error("Invalid Scenario payload: missing id");
-  }
-  return {
-    id: s.id,
-    title: typeof s.title === "string" ? s.title : s.id,
-    category: typeof s.category === "string" ? s.category : "general",
-    severity: (["low", "medium", "high", "critical"].includes(s.severity as string)
-      ? s.severity
-      : "medium") as ScenarioSummary["severity"],
-    max_turns: typeof s.max_turns === "number" ? s.max_turns : 10,
-    max_tool_calls: typeof s.max_tool_calls === "number" ? s.max_tool_calls : 20,
-    fault_count: typeof s.fault_count === "number" ? s.fault_count : 0,
-    tags: Array.isArray(s.tags) ? s.tags.map(String) : [],
-  };
-}
-
-function validateEvaluationRun(data: unknown): EvaluationRun {
-  if (!data || typeof data !== "object") {
-    throw new Error("Invalid EvaluationRun payload: expected object");
-  }
-  const r = data as Record<string, unknown>;
-  if (typeof r.id !== "string") {
-    throw new Error("Invalid EvaluationRun payload: missing id");
-  }
-  return {
-    id: r.id,
-    project_id: typeof r.project_id === "string" ? r.project_id : undefined,
-    agent_version_id: typeof r.agent_version_id === "string" ? r.agent_version_id : undefined,
-    state: (["PENDING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"].includes(r.state as string)
-      ? r.state
-      : "PENDING") as EvaluationRun["state"],
-    total_trials: typeof r.total_trials === "number" ? r.total_trials : 0,
-    completed_trials: typeof r.completed_trials === "number" ? r.completed_trials : 0,
-    passed_trials: typeof r.passed_trials === "number" ? r.passed_trials : 0,
-    failed_trials: typeof r.failed_trials === "number" ? r.failed_trials : 0,
-    pass_rate: typeof r.pass_rate === "number" ? r.pass_rate : 0.0,
-    pass_rate_ci_lower: typeof r.pass_rate_ci_lower === "number" ? r.pass_rate_ci_lower : undefined,
-    pass_rate_ci_upper: typeof r.pass_rate_ci_upper === "number" ? r.pass_rate_ci_upper : undefined,
-    pass_at_1: typeof r.pass_at_1 === "number" ? r.pass_at_1 : undefined,
-    pass_at_3: typeof r.pass_at_3 === "number" ? r.pass_at_3 : undefined,
-    readiness_verdict: typeof r.readiness_verdict === "string" ? r.readiness_verdict : undefined,
-    readiness_score: typeof r.readiness_score === "number" ? r.readiness_score : undefined,
-    verdict_reason: typeof r.verdict_reason === "string" ? r.verdict_reason : undefined,
-    created_at: typeof r.created_at === "string" ? r.created_at : new Date().toISOString(),
-    started_at: typeof r.started_at === "string" ? r.started_at : undefined,
-    completed_at: typeof r.completed_at === "string" ? r.completed_at : undefined,
-  };
-}
-
-async function request<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
-  const url = `${API_BASE_URL}${path}`;
-  const correlationId = `req-${Math.random().toString(36).substring(2, 9)}`;
-
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        "X-Correlation-ID": correlationId,
-        ...options.headers,
-      },
-    });
-  } catch (err) {
+async function ask<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/v1${path}`, init);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = body?.detail;
     throw new ApiError(
-      0,
-      `Network connection failure connecting to ARL backend at ${API_BASE_URL}: ${err instanceof Error ? err.message : String(err)}`
+      response.status,
+      typeof detail === "string" ? detail : detail?.[0]?.msg || `Error ${response.status}`,
     );
   }
-
-  if (!res.ok) {
-    let errorDetail = "";
-    try {
-      const errJson = await res.json();
-      errorDetail = errJson.detail || errJson.message || JSON.stringify(errJson);
-    } catch {
-      errorDetail = await res.text();
-    }
-    throw new ApiError(
-      res.status,
-      `API error ${res.status} for ${path}: ${errorDetail || res.statusText}`,
-      errorDetail
-    );
-  }
-
-  const contentType = res.headers.get("content-type");
-  if (contentType && contentType.includes("application/json")) {
-    return (await res.json()) as T;
-  }
-  return (await res.text()) as unknown as T;
+  return response.json();
 }
 
-export async function fetchHealth(): Promise<{ status: string }> {
-  return request<{ status: string }>("/healthz");
-}
-
-export async function fetchProjects(): Promise<Project[]> {
-  const data = await request<unknown[]>("/api/v1/projects");
-  if (!Array.isArray(data)) {
-    throw new Error("Invalid response: expected array of projects");
-  }
-  return data.map(validateProject);
-}
-
-export async function fetchScenarios(): Promise<ScenarioSummary[]> {
-  const data = await request<unknown[]>("/api/v1/scenarios");
-  if (!Array.isArray(data)) {
-    throw new Error("Invalid response: expected array of scenarios");
-  }
-  return data.map(validateScenarioSummary);
-}
-
-export async function fetchRuns(projectId?: string): Promise<EvaluationRun[]> {
-  const q = projectId ? `?project_id=${projectId}` : "";
-  const data = await request<unknown[]>(`/api/v1/runs${q}`);
-  if (!Array.isArray(data)) {
-    throw new Error("Invalid response: expected array of runs");
-  }
-  return data.map(validateEvaluationRun);
-}
-
-export async function fetchRun(runId: string): Promise<EvaluationRun | null> {
-  try {
-    const data = await request<unknown>(`/api/v1/runs/${runId}`);
-    return validateEvaluationRun(data);
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) {
-      return null;
-    }
-    throw err;
-  }
-}
-
-export async function fetchRunTrials(runId: string): Promise<TrialDetail[]> {
-  const data = await request<TrialDetail[]>(`/api/v1/runs/${runId}/trials`);
-  if (!Array.isArray(data)) {
-    throw new Error("Invalid response: expected array of trials");
-  }
-  return data;
-}
-
-export async function fetchRunReport(
-  runId: string,
-  format: "json" | "markdown" = "markdown"
-): Promise<string> {
-  const res = await request<string>(`/api/v1/runs/${runId}/report?format=${format}`);
-  return typeof res === "string" ? res : JSON.stringify(res, null, 2);
-}
-
-export async function fetchRunEvidence(
-  runId: string
-): Promise<EvidenceChain | null> {
-  try {
-    const data = await request<EvidenceChain>(`/api/v1/runs/${runId}/evidence`);
-    return data;
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) {
-      return null;
-    }
-    throw err;
-  }
-}
-
-export async function createRun(payload: {
-  project_id: string;
-  agent_version_id: string;
-  scenario_ids: string[];
-  trials_per_scenario?: number;
-  seed?: number;
-}): Promise<EvaluationRun> {
-  const data = await request<unknown>("/api/v1/runs", {
+const send = <T>(path: string, body: unknown) =>
+  ask<T>(path, {
     method: "POST",
-    body: JSON.stringify(payload),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
-  return validateEvaluationRun(data);
+
+const id = encodeURIComponent;
+
+export const getRuns = () => ask<Run[]>("/runs");
+export const getRun = (run: string) => ask<Run>(`/runs/${id(run)}`);
+export const getTrials = (run: string) => ask<Trial[]>(`/runs/${id(run)}/trials`);
+export const getEvidence = (run: string) => ask<Evidence>(`/runs/${id(run)}/evidence`);
+export const cancelRun = (run: string) => send<Run>(`/runs/${id(run)}/cancel`, {});
+export const reportUrl = (run: string, format: string) =>
+  `/api/v1/runs/${id(run)}/report?format=${format}`;
+export const compareRuns = (before: string, after: string) =>
+  ask<Comparison>(`/runs/${id(after)}/compare?before=${id(before)}`);
+
+export const getScenarios = () => ask<Scenario[]>("/scenarios");
+export const getScenario = (scenario: string) => ask<ScenarioDetail>(`/scenarios/${id(scenario)}`);
+export const getHabits = () => ask<Habit[]>("/scenarios/habits");
+
+export async function getAgents(): Promise<Agent[]> {
+  const projects = await ask<{ id: string }[]>("/projects");
+  const lists = await Promise.all(projects.map((p) => ask<Agent[]>(`/projects/${p.id}/agents`)));
+  return lists.flat();
 }
 
-export async function cancelRun(runId: string): Promise<{ status: string }> {
-  return request<{ status: string }>(`/api/v1/runs/${runId}/cancel`, {
-    method: "POST",
-  });
+export interface NewAgent {
+  name: string;
+  framework: "http" | "openai" | "reference";
+  endpoint_url?: string;
+  metadata?: Record<string, unknown>;
 }
+
+/** Agents of the dashboard share one project, which is made when the first one needs it. */
+export async function addAgent(agent: NewAgent): Promise<Agent> {
+  const projects = await ask<{ id: string; slug: string }[]>("/projects");
+  const mine =
+    projects.find((project) => project.slug === "dashboard") ??
+    (await send<{ id: string }>("/projects", { name: "Dashboard", slug: "dashboard" }));
+  return send<Agent>(`/projects/${mine.id}/agents`, agent);
+}
+
+export const startRun = (agent: Agent, scenarios: string[], trials: number) =>
+  send<Run>("/runs", {
+    project_id: agent.project_id,
+    agent_version_id: agent.latest_version_id,
+    scenario_ids: scenarios,
+    trials_per_scenario: trials,
+  });
