@@ -5,7 +5,7 @@ description = "Agent Reliability Lab — core domain model, state machine, and e
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.9",
-    "sqlalchemy[asyncio]>=2.0.38",
+    "sqlalchemy[asyncio]>=2.1.10",
 ]
 
 [build-system]

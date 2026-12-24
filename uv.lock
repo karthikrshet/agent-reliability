@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -74,7 +74,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "rich", specifier = ">=13.7" },
-    { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'server'", specifier = ">=2.0.38" },
+    { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'server'", specifier = ">=2.1.10" },
     { name = "starlette", marker = "extra == 'server'", specifier = ">=0.48" },
     { name = "typer", specifier = ">=0.15" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.32" },
@@ -271,7 +271,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "pydantic", specifier = ">=2.9" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.38" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.10" },
 ]
 
 [[package]]
@@ -546,7 +546,7 @@ requires-dist = [
     { name = "arl-runner", editable = "packages/runner" },
     { name = "arl-scenario-engine", editable = "packages/scenario-engine" },
     { name = "asyncpg", specifier = ">=0.30" },
-    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.38" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.10" },
 ]
 
 [[package]]
