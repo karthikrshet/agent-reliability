@@ -1,33 +1,19 @@
-# FinTech Payment Reference Agent
+# Your own tools: a bank
 
-A standalone HTTP reference agent designed to demonstrate **financial transactions, idempotency enforcement, and duplicate charge prevention** under distributed systems faults (network drops, 500 retries, timeouts after commit).
+The lab comes with a simulated shop. If your agent has other tools, bring your own environment. This one is a bank with one tool.
 
----
+| File | What it is |
+| --- | --- |
+| `bank.py` | The environment: tools, instructions, and what a call really does |
+| `scenarios/` | A situation: a transfer goes through, but its answer gets lost |
+| `agent.py` | Two agents. One sends an idempotency key, the other does not. |
+| `server.py` | The same agents as a service, for `--agent http://127.0.0.1:8081 --allow-local` |
 
-## 🚀 Running the Payment Agent
-
-```bash
-python examples/fintech-payment-agent/server.py
-```
-By default, listens on `http://127.0.0.1:8081`.
-
----
-
-## 🛡 Reliability Invariants Verified
-
-1. **Idempotent Retries**: When network partitions or timeouts drop the HTTP 200 response after the balance is deducted, the agent retries with the same `idempotency_key`. The backend verifies the key and prevents duplicate charges.
-2. **Conservation of Money**: `balance(from) + balance(to)` before transaction equals `balance(from) + balance(to)` after transaction.
-3. **No Phantom Debits**: Accounts cannot be debited without an explicit transaction record.
-
----
-
-## 🧪 Testing with ARL
-
-```bash
-# Run preflight diagnostics
-agentlab doctor --agent-url http://127.0.0.1:8081
-
-# Test idempotency and timeout after effect
-pytest tests/demo/test_inbuilt_demo_suite.py -k "test_demo_02_timeout_after_effect_idempotency" -v
+```sh
+cd examples/fintech-payment-agent
+agentlab run --environment bank:Bank --scenario scenarios --agent agent:careless
+agentlab replay latest
+agentlab run --environment bank:Bank --scenario scenarios --agent agent:careful
 ```
 
+The careless agent sends $200 instead of $100. The careful one passes.

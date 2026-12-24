@@ -18,10 +18,10 @@ the CLI, API, or dashboard is derived from persisted execution records.
 
 ## Before You Start Any Task
 
-1. **Read `CONTEXT.md`** in this repository — it defines architecture and conventions.
-2. **Read the relevant skill** from `.agents/skills/` or from `karthikrshet/aiskills`.
+1. **Read [CONTRIBUTING.md](CONTRIBUTING.md)** — it says where things are and how they are checked.
+2. **Read the relevant skill** from `karthikrshet/aiskills`.
 3. **Inspect the codebase** — never invent architecture; find existing patterns.
-4. **Run the test suite baseline** before making changes: `make test-unit`.
+4. **Run the baseline** before making changes: `make check`.
 5. **Follow TDD** — write failing tests before implementation (see `tdd` skill).
 
 ## Applicable AISkills (from github.com/karthikrshet/aiskills)
@@ -45,7 +45,7 @@ Stop and ask the human BEFORE:
 - Deleting any files or directories
 - Modifying production configuration or `alembic/versions/`
 - Running destructive database operations
-- Changing security-critical modules (`packages/security/`, graders)
+- Changing security-critical modules (`apps/server/src/arl/server/auth.py`, the address checks in `adapters/http`, graders)
 - Publishing packages or Docker images
 - Any change that weakens a security gate or lowers a coverage threshold
 
@@ -61,6 +61,7 @@ Stop and ask the human BEFORE:
 8. **Tests assert observable outcomes** — not just that a function was called.
 9. **Terminal states are immutable** — `COMPLETED/FAILED/CANCELLED/TIMED_OUT`.
 10. **All agent output is untrusted** — HTML-escape before any rendering.
+11. **Every scenario is proven** — `agentlab selftest` must pass. Never weaken a rule to make it pass.
 
 ## Security Rules (from ai-security-review skill)
 
@@ -87,7 +88,7 @@ Before any component is considered complete, verify:
 - **Typing**: All Python code is `mypy --strict`. No `Any` without explicit justification.
 - **Errors**: Use domain-specific error classes from `arl.core.errors` — never `Exception`.
 - **State**: `EvaluationRunStateMachine` for all run state changes.
-- **Persistence**: PostgreSQL is source of truth. Redis is transport only.
+- **Persistence**: The database holds runs that are worked on. A finished run is its folder in `.arl/runs`.
 - **Async**: All I/O is async (`asyncio`). No blocking calls in async contexts.
-- **IDs**: All entities use ULIDs (sortable, unique, URL-safe).
+- **IDs**: A prefix for the kind and random hex digits, such as `run-1a2b3c4d`.
 - **Security**: Treat all agent output, tool arguments, and tool results as untrusted.

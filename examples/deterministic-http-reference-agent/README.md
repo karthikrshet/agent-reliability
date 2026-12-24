@@ -1,42 +1,20 @@
-# Deterministic HTTP Reference Agent
+# An agent behind HTTP
 
-This example runs a standalone, deterministic HTTP agent server implementing the ARL `AgentAdapter` contract using keyword matching logic (no external LLM required).
+The built-in support agent, served over HTTP. Use it to see the contract, or to check your setup.
 
-> [!NOTE]
-> This is a **deterministic reference agent** intended to verify infrastructure, network connectivity, and protocol conformance without consuming LLM API credits. It is not an AI model.
-
----
-
-## 🚀 Quickstart
-
-### 1. Start Reference Agent Server
-
-```bash
+```sh
 python examples/deterministic-http-reference-agent/server.py
-```
-The server listens on `http://127.0.0.1:8088`.
-
-### 2. Run Diagnostics & Reliability Evaluation
-
-In a second terminal:
-
-```bash
-# Verify preflight diagnostics
-agentlab doctor --agent-url http://127.0.0.1:8088
-
-# Run 3 trials of order lookup evaluation
-agentlab run -s scenarios/tool-correctness/01-order-lookup-correct-arguments.yaml \
-             --agent-url http://127.0.0.1:8088 \
-             --trials 3 \
-             --seed 42
+agentlab run --agent http://127.0.0.1:8088 --allow-local
 ```
 
----
+Or both at once: `python examples/deterministic-http-reference-agent/run_demo.py`
 
-## 🤖 Automated End-to-End Demo Script
+## The contract
 
-To run the entire flow automatically:
+| Request | What the lab sends | What the agent answers |
+| --- | --- | --- |
+| `POST /sessions` | `session_id`, `instructions`, `available_tools`, `initial_messages` | anything, or 404 if it has no sessions |
+| `POST /turn` | `session_id`, `turn_index`, `user_messages`, `tool_results` | `{"text": "..."}` or `{"tool_calls": [{"id", "name", "arguments"}]}` |
+| `POST /close` | `session_id` | anything |
 
-```bash
-python examples/deterministic-http-reference-agent/run_demo.py
-```
+Every entry of `tool_results` has `tool_call_id`, `tool_name`, `output` and `is_error`.

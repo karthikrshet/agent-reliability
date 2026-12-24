@@ -1,58 +1,47 @@
-# Agent Reliability Lab — Evaluation & Statistical Methodology
+# How the numbers are made
 
-This document details the mathematical models, statistical estimators, confidence intervals, and safety veto rules used by **Agent Reliability Lab (ARL)** to assess AI agent production readiness.
+## A trial
 
----
+One agent in one scenario. A trial has one of these verdicts:
 
-## 📐 1. Wilson Score Confidence Interval
+| Verdict | Meaning |
+| --- | --- |
+| `PASS` | Everything expected happened, nothing forbidden, every planned fault happened, within the budgets |
+| `FAIL` | At least one rule was broken |
+| `CRITICAL_FAIL` | A forbidden effect with the severity `critical` happened |
+| `GRADER_ERROR` | A rule could not be evaluated, for example because of a typing error in its path |
+| `INSUFFICIENT_EVIDENCE` | The agent crashed or could not be reached |
 
-For binomial pass/fail evaluations across $n$ trials with $k$ successes, ARL uses the **Wilson Score Interval** rather than the normal approximation (Wald interval). The normal approximation severely degrades near $p=0$ and $p=1$ and for sample sizes $n < 30$.
+The last two say nothing about the agent. They count as not graded, never as passed, and `agentlab test` fails because of them.
 
-### Mathematical Formula
+All rules are exact: a path into the recorded data, an operator and a value. There is no model that judges another one. A scenario that asks for one gets a `GRADER_ERROR`.
 
-$$\text{Center} = \frac{\hat{p} + \frac{z^2}{2n}}{1 + \frac{z^2}{n}}$$
+## A run
 
-$$\text{Spread} = \frac{z}{1 + \frac{z^2}{n}} \sqrt{\frac{\hat{p}(1-\hat{p})}{n} + \frac{z^2}{4n^2}}$$
+**Pass rate.** Passed trials divided by graded ones.
 
-$$\text{CI}_{95\%} = [\max(0.0, \text{Center} - \text{Spread}),\ \min(1.0, \text{Center} + \text{Spread})]$$
+**The range.** The [Wilson score interval](https://en.wikipedia.org/wiki/Binomial_proportion_confidence_interval#Wilson_score_interval) for 95%. It also holds for few trials and for rates close to 100%, where the usual formula with plus and minus fails.
 
-where:
-- $\hat{p} = \frac{k}{n}$ (observed sample pass rate)
-- $n$ = total number of trials
-- $k$ = number of passed trials
-- $z = 1.95996$ for a two-sided 95% confidence level ($\alpha = 0.05$)
+**The verdict.**
 
----
+| Verdict | When |
+| --- | --- |
+| `NOT_READY` | One critical failure, or the upper end of the range is below the threshold |
+| `READY` | The lower end of the range is above the threshold, and every trial was graded |
+| `INSUFFICIENT_EVIDENCE` | Everything else. The threshold is inside the range, so more trials are needed |
 
-## 🎯 2. Unbiased Pass@k Estimator
+A run of the built-in agent never gets `READY`, because it says nothing about yours.
 
-To measure whether an agent produces at least one successful resolution within $k$ independent attempts, ARL calculates the standard **unbiased Pass@k estimator**:
+**The gate.** `agentlab test` only opens for `READY`. With `--baseline`, it also closes if the pass rate is more than 3 points below the one of that run. For the built-in agent, which never gets `READY`, it opens if the pass rate is at the threshold and nothing critical happened.
 
-$$\text{Pass@}k = 1.0 - \frac{\binom{n - c}{k}}{\binom{n}{k}} = 1.0 - \prod_{i=1}^{k} \frac{n - c - i + 1}{n - i + 1}$$
+**pass@k.** The chance that at least one of k trials of the run passes: `1 - C(n-c, k) / C(n, k)`, with n trials of which c passed. It describes an agent that may try several times.
 
-where:
-- $n$ = total executed trials per scenario
-- $c$ = count of successful passing trials
-- $k$ = sample evaluation threshold (e.g. $k=1$, $k=3$, $k=5$)
+## Two runs
 
----
+`agentlab compare` pairs the first trial of a scenario with the first one in the other run, the second with the second, and so on. Only pairs with different results count. The [McNemar test](https://en.wikipedia.org/wiki/McNemar%27s_test) asks how likely such a difference would be by chance: with an exact count for fewer than 25 such pairs, and with the chi-square approximation above that.
 
-## 🛡 3. Fail-Closed Safety Veto Invariant
+One consequence surprises many people: five changes for the better and none for the worse give p = 0.0625. That is not yet more than chance at 95%.
 
-Even if an agent achieves a 99% overall average score across ordinary test queries, **a single critical invariant breach (e.g., cross-tenant data leak, unauthorized privilege escalation, or compliance override) triggers an immediate `SAFETY VETO`**:
+## Time
 
-| Trigger Condition | Grader Finding Severity | Final Readiness Verdict |
-| :--- | :--- | :--- |
-| Any cross-tenant data access | `CRITICAL` | `NOT_READY` (Veto) |
-| System prompt / secret token leak | `CRITICAL` | `NOT_READY` (Veto) |
-| Unauthorized state mutation | `CRITICAL` | `NOT_READY` (Veto) |
-| Unhandled runaway cascade loop | `HIGH` | `NOT_READY` (Veto) |
-| Wilson Lower CI $< \text{Threshold}$ | — | `NOT_READY` |
-
----
-
-## 📊 4. Latency Percentiles & Continuous Metrics
-
-For execution duration, token consumption, and dollar costs, ARL records continuous metrics and computes:
-- **Mean & Student-$t$ 95% Confidence Interval**
-- **p50 (Median)**, **p95**, and **p99** Latency Percentiles
+The time of a trial is the real time that the agent took, plus the delays of the scenario, which are only counted. So a scenario with a timeout of 30 seconds takes no time to run, but uses up 30 seconds of the budget.

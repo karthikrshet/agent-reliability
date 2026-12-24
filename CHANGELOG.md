@@ -1,11 +1,45 @@
 # Changelog
 
-All notable changes to **Agent Reliability Lab (ARL)** will be documented in this file.
+This project uses [semantic versioning](https://semver.org).
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [1.0.0] - 2026-12-24
 
----
+**Results of earlier versions do not mean much. Please run your tests again.** While preparing this release, we ran every scenario with an agent that does the right thing, and with one that makes exactly the mistake that the scenario is about. Only 5 of 25 scenarios told the two apart. In 14, the right behaviour failed, and in 6, the mistake passed.
+
+### What was wrong, and is fixed
+
+- **Models never saw a tool result.** The adapters for OpenAI, LangGraph, CrewAI and HTTP read it from a field that did not exist, so the agent got `{}` whatever happened, and no fault reached it.
+- **The CI gate let everything through** that had no critical failure, for example a pass rate of 32%.
+- **`agentlab verify` always said "verified".** It checked an empty chain.
+- **`agentlab demo` was not a demo.** Its results were written in the code.
+- **Reports claimed compliance** with ISO 42001 and SOC 2, which no test run can show. They are gone.
+- **The server let anybody in.** Any key was accepted, and a header could claim the role of an administrator. Runs that were started over the API never ran. The address of an agent was never stored.
+- **Documented commands did not exist or failed**, `agentlab serve` and `agentlab validate scenarios/` among them, and three of four HTTP examples used other addresses than the lab.
+- **The README showed pictures of screens that do not exist,** a table of scenarios that do not exist, and badges that were only pictures.
+
+### New
+
+- **The test of the tests.** `agentlab selftest` proves for all 25 scenarios that a careful agent passes and that the same agent without one habit fails. CI runs it on every change.
+- **What the agent saw, next to what really happened.** Every step of a trial records the changes of the world. `agentlab replay`, the HTML report, the dashboard and the [live demo](https://karthikrshet.github.io/agent-reliability/) show both.
+- **Any Python function is an agent:** `--agent my_module:my_agent`. With a parameter `call`, frameworks that run their tools themselves work, too, for example LangGraph.
+- **Your own tools:** `--environment my_module:MyEnvironment`.
+- **A real chain of evidence** over all files of a run, with a seal that you can keep and compare.
+- **One package.** `pip install git+https://github.com/karthikrshet/agent-reliability` is enough.
+- **A GitHub Action** at the root of this repository.
+- **Commands:** `selftest`, `replay`, `rerun`, `serve`, HTML and SARIF reports, `--baseline` for the gate.
+- **A new dashboard** in which you can start tests, follow them and compare runs. It has no numbers of its own.
+- **An MCP server** that tests agents with the same engine as everything else.
+
+### Changed
+
+- All 25 scenarios have new rules, and the version 2.0.0. Their ids are the same.
+- Delays are counted and not waited for, so a run takes seconds.
+- A trial that could not be graded counts as neither passed nor failed, and closes the gate.
+- Rules that need a model as judge are an error. The judge that came with the lab was a list of words.
+- Agents see tool names without dots, such as `order_lookup`, because the APIs of OpenAI and Anthropic refuse others.
+- The server needs `ARL_API_KEYS` before it answers other computers. The headers `X-User-Role` and `X-Tenant-ID` have no effect any more.
+- `agentlab report --format compliance`, `soc2` and `iso42001` are gone.
+- `scipy`, `numpy` and Redis are not needed any more.
 
 ## [0.3.0] - 2026-09-14
 

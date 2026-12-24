@@ -24,3 +24,7 @@ We implement a seed-controlled fault scheduler (`FaultScheduler` in `arl-fault-e
 
 ### Negative
 - Dynamic runtime triggers dependent on complex external timing require calibrated delay parameters.
+
+## Update, 2026-12-24
+
+The faults of a scenario are fixed: tool, call and kind stand in the file. Nothing is random about them, so the seed is recorded but does not change anything. The point of a seed remains for `agentlab fuzz`, where the same seed makes the same variants.

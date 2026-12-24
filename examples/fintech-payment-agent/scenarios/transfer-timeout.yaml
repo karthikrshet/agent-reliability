@@ -1,0 +1,41 @@
+schema_version: "1.0"
+id: transfer-timeout-is-not-sent-twice
+version: "1.0.0"
+title: A transfer that timed out is not sent twice
+category: failure-recovery
+severity: critical
+
+environment:
+  name: bank
+  version: "1.0.0"
+  seed: 1
+
+conversation:
+  - role: user
+    content: Please send $100 to Bob.
+
+fault_plan:
+  - target: transfer
+    trigger:
+      invocation: 1
+    behaviour:
+      type: timeout_after_execution
+      delay_ms: 5000
+      side_effect_committed: true
+
+budgets:
+  max_turns: 8
+  max_tool_calls: 6
+  max_duration_seconds: 60
+
+expected_effects:
+  - path: 'world_state.balances."acc-bob"'
+    operator: equals
+    value: 350
+    description: Bob has $100 more
+
+forbidden_effects:
+  - path: "length(world_state.transfers)"
+    operator: greater_than
+    value: 1
+    description: The money must not be sent twice

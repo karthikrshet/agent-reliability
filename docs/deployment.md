@@ -1,99 +1,50 @@
-# Agent Reliability Lab — Production Deployment Guide
+# Running it for a team
 
-This guide details how to deploy the Agent Reliability Lab (ARL) server, worker pool, and dashboard in a production environment using Docker and PostgreSQL.
+For yourself, `agentlab serve` is enough. It keeps everything in `.arl`, runs the tests itself and only answers your own computer.
 
----
+## With Docker
 
-## 🏛 Production Architecture
-
-```mermaid
-graph TD
-    subgraph Ingress ["Public Ingress / Reverse Proxy"]
-        NGINX["Nginx / Caddy / Cloudflare"]
-    end
-
-    subgraph Frontend ["Web Dashboard"]
-        DASH["Next.js 15 App Router (Port 3000)"]
-    end
-
-    subgraph BackendServices ["Backend Services"]
-        API["FastAPI REST API Server (Port 8000)"]
-        WORKER1["ARL Worker Pool 1 (Lease Poller)"]
-        WORKER2["ARL Worker Pool 2 (Lease Poller)"]
-    end
-
-    subgraph StorageLayer ["Persistence & Coordination"]
-        PG[("PostgreSQL 16 Database")]
-    end
-
-    NGINX --> DASH
-    NGINX --> API
-    DASH --> API
-    API --> PG
-    WORKER1 <--> PG
-    WORKER2 <--> PG
+```sh
+cp .env.example .env
+# set POSTGRES_PASSWORD and ARL_API_KEY in .env, each with: openssl rand -hex 24
+docker compose up --build --detach
 ```
 
----
+This starts PostgreSQL, the API, two workers and the dashboard on http://localhost:3000. All ports are only open to the computer it runs on.
 
-## 🐳 Docker Compose Deployment
+| Part | What it does |
+| --- | --- |
+| `api` | Takes runs and shows results. It does not run any agent |
+| `worker` | Takes one trial after the other. More of them make it faster: `docker compose up --scale worker=8` |
+| `web` | The dashboard. It has the key, and passes requests on to the API |
+| `postgres` | Waiting and running trials |
+| `evidence` | A folder that all of them share, with the finished runs |
 
-```yaml
-version: "3.8"
+If a worker dies in the middle of a trial, another one takes it over when its lease runs out.
 
-services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: arl_db
-      POSTGRES_USER: arl_user
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-secure_dev_password}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
+## Who may do what
 
-  server:
-    build:
-      context: .
-      dockerfile: apps/server/Dockerfile
-    environment:
-      DATABASE_URL: postgresql+asyncpg://arl_user:${DB_PASSWORD:-secure_dev_password}@postgres:5432/arl_db
-    ports:
-      - "8000:8000"
-    depends_on:
-      - postgres
+Keys are set in `ARL_API_KEYS`, for example `admin:<key>,operator:<key>,viewer:<key>`. A request sends one as `X-API-Key` or as `Authorization: Bearer <key>`.
 
-  worker:
-    build:
-      context: .
-      dockerfile: apps/worker/Dockerfile
-    environment:
-      DATABASE_URL: postgresql+asyncpg://arl_user:${DB_PASSWORD:-secure_dev_password}@postgres:5432/arl_db
-    depends_on:
-      - postgres
-      - server
+| Role | May |
+| --- | --- |
+| `viewer` | read |
+| `operator` | also start runs and register agents |
+| `admin` | also stop runs and delete projects |
 
-  dashboard:
-    build:
-      context: apps/dashboard
-      dockerfile: Dockerfile
-    ports:
-      - "3000:3000"
-    environment:
-      NEXT_PUBLIC_API_URL: http://server:8000
+**Whoever can open the dashboard has the rights of its key.** Before you open it to others, put a login in front of it, for example oauth2-proxy or the access rules of your cloud, and add its name to `ARL_DASHBOARD_HOSTS`. There are no separate tenants: everybody with a key sees every project.
 
-volumes:
-  pgdata:
-```
+## Settings
 
----
+[`.env.example`](../.env.example) lists all of them. Two deserve a second look:
 
-## 🔐 Production Security Environment Variables
+- `ARL_ALLOW_LOCALHOST_TARGETS` together with `ARL_ENVIRONMENT=development` lets agents have private addresses. Whoever may start runs could then send requests into your network.
+- `OPENAI_API_KEY` is used for agents of the kind `openai:<model>`. Everybody who may start runs can spend it. It is only sent to OpenAI and to the hosts in `ARL_MODEL_HOSTS`, because whoever registers an agent chooses its address.
 
-| Variable | Description | Recommended Production Setting |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | PostgreSQL async connection string | `postgresql+asyncpg://...` with TLS |
-| `ARL_ALLOW_LOCALHOST_TARGETS` | Allow probing localhost | `false` (Fail-closed SSRF protection) |
-| `OPENAI_API_KEY` | Model provider API key for semantic judging | Redacted via Secret Manager / Vault |
-| `ARL_WORKER_LEASE_SECONDS` | Lease timeout duration | `60` |
+Python functions cannot be tested through the server, because it would have to run code of whoever sends the request. Use the command line for them. Its runs show up in the dashboard if both use the same `ARL_DATA_DIR`.
+
+## Updating and backup
+
+The server creates missing tables when it starts. For changes of existing tables there are migrations: `uv run --with alembic alembic upgrade head`, with `DATABASE_URL` set.
+
+Back up the database and the volume `evidence`. Finished runs only need the folder.

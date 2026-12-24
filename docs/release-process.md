@@ -1,47 +1,16 @@
-# Agent Reliability Lab — Release & Governance Process
+# Making a release
 
-## 1. Release Philosophy
-Agent Reliability Lab (ARL) follows strict release integrity rules:
-1. **Never publish fabricated scores or mock metrics.** Production dashboards, benchmarks, and reports must reflect verifiable execution data from connected agent endpoints.
-2. **Deterministic Reproducibility.** Any evaluation result must be reproducible given the same scenario YAML, initial state, agent version, and deterministic PRNG seed.
-3. **Immutable Release History.** Existing public tags (`v0.1.0`, `v0.2.0-beta`, `v0.2.0`) are permanent history and must never be force-moved or overwritten. All corrective changes are versioned forward (e.g. `v0.2.1-beta.1`).
+1. `make check` passes, and so does CI on `main`.
+2. The version stands in `pyproject.toml`, in the packages, in `apps/dashboard/package.json` and in `CHANGELOG.md`.
+3. The changelog says what changed for users, and what they have to do about it.
+4. Tag it: `git tag -a v1.0.0 -m "Agent Reliability Lab 1.0.0" && git push origin v1.0.0`
+5. Write the release on GitHub, with the text of the changelog.
 
----
+Tags are never moved. A mistake gets a new version.
 
-## 2. Pre-Release Verification Checklist
+There is no package on PyPI. People install from this repository, so `main` has to work at any time.
 
-Before tagging any release or release candidate:
-1. **Run Full Test Suite with Coverage:**
-   ```bash
-   pytest -v --cov-fail-under=85
-   ```
-2. **Run Security & Regression Checks:**
-   ```bash
-   pytest -v tests/test_security_negative.py tests/test_no_fabricated_data.py tests/test_leases_concurrency.py
-   ```
-3. **Run Type Checking & Linting:**
-   ```bash
-   mypy packages apps adapters environments
-   ruff check .
-   ```
-4. **Validate Next.js Dashboard Build:**
-   ```bash
-   npm --prefix apps/dashboard run build
-   ```
-5. **Verify All 25 Scenarios:**
-   ```bash
-   agentlab validate scenarios/
-   ```
+## What a release must not contain
 
----
-
-## 3. Tagging and Publishing
-
-1. Ensure the working branch is cleanly rebased on `main` or the corrective release branch.
-2. Update `CHANGELOG.md` with structured release notes.
-3. Commit with signed metadata:
-   ```bash
-   git commit -m "chore(release): prepare v0.2.1-beta.1"
-   git tag -a v0.2.1-beta.1 -m "Release v0.2.1-beta.1"
-   git push origin fix/v0.2.1-beta-integrity --tags
-   ```
+- Numbers that no run produced: no example scores in the dashboard, no badges that are only a picture.
+- A scenario that `agentlab selftest` does not prove.

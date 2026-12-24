@@ -1,47 +1,17 @@
-# Standalone Career & Skills MCP Agent
+# A small MCP server
 
-This example implements a self-contained **Model Context Protocol (MCP 2024-11-05)** agent communicating over `stdio` via JSON-RPC 2.0.
+A self-contained server for the Model Context Protocol, over standard input and output. It has three tools that look up career paths in a built-in list. It needs no keys and no packages.
 
-It models the Career-Agents evaluation pattern and requires **zero external API keys or dependencies**.
+It is here to try out MCP clients. The lab does not test MCP servers: it tests agents, which call tools. To give an assistant access to the lab itself, use `arl-mcp`, see the [README](../../README.md#use-it-from-claude-or-cursor).
 
----
-
-## 🛠 Available MCP Tools
-
-1. `search_career_paths`: Queries roles by keywords (`python`, `distributed_systems`, `ai`).
-2. `assess_readiness`: Calculates candidate skill alignment percentage against target competencies.
-3. `recommend_skills`: Generates prioritized skill bridge recommendations.
-
----
-
-## 🚀 Running the MCP Agent
-
-```bash
+```sh
 python examples/standalone-mcp-agent/server.py
 ```
 
-### Stdio JSON-RPC Interaction Example
+Then send one JSON message per line:
 
-Send `initialize`:
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}
-```
-
-List tools:
-```json
 {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-```
-
-Call tool:
-```json
 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_career_paths", "arguments": {"query": "reliability"}}}
 ```
-
----
-
-## 🧪 Testing with ARL
-
-```bash
-pytest tests/demo/test_inbuilt_demo_suite.py -k "test_demo_10_mcp_career_agents_conformance" -v
-```
-
