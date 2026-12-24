@@ -1,271 +1,195 @@
-"""
-CLI tests for replay, rerun, report, and CI regression gating (--gate).
-"""
+"""The commands for CI and for looking at a finished run."""
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from arl.cli.main import app
-from arl.evidence.disk_store import persist_run_to_disk
 
-runner = CliRunner()
+pytestmark = pytest.mark.usefixtures("workdir")
+Find = Callable[[str], Path]
+CARELESS = "careless:check_before_repeating"
+
+
+def lab(*arguments: object) -> Result:
+    return CliRunner().invoke(app, [str(a) for a in arguments])
 
 
 @pytest.fixture
-def populated_arl_run(tmp_path: Path) -> str:
-    """Populate a test run directory under tmp_path/.arl/runs/."""
-    run_id = "run-sample-gate-01"
-    manifest = {
-        "run_id": run_id,
-        "scenario_count": 1,
-        "total_trials": 1,
-        "reference_only": True,
-        "seed": 42,
-        "threshold": 0.80,
-        "verdict": "NON_PRODUCTION_REFERENCE",
-        "evidence_root_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    }
-    events = [
-        {
-            "event_id": "ev-1",
-            "event_type": "tool_call",
-            "component": "tool_proxy",
-            "tool_name": "order.lookup",
-        },
-    ]
-    summary = {
-        "run_id": run_id,
-        "completed_trials": 1,
-        "passed_trials": 1,
-        "failed_trials": 0,
-        "pass_rate": 1.0,
-        "pass_rate_ci_lower": 0.95,
-        "pass_rate_ci_upper": 1.0,
-        "critical_failures": 0,
-        "verdict": "NON_PRODUCTION_REFERENCE",
-    }
-    persist_run_to_disk(
-        run_id=run_id,
-        manifest=manifest,
-        events=events,
-        faults=[],
-        invariants=[],
-        summary=summary,
-        failures=[],
-        base_dir=tmp_path / ".arl",
+def failed_run(workdir: Path, scenario_file: Find) -> Path:
+    """The folder of a run in which a customer was paid twice."""
+    lab("run", "--agent", CARELESS, "--scenario", scenario_file("02-refund-timeout"))
+    (folder,) = (workdir / ".arl" / "runs").iterdir()
+    return folder
+
+
+# ── The gate ─────────────────────────────────────────────────────────────────
+
+
+def test_the_gate_opens_for_a_careful_agent(scenario_file: Find) -> None:
+    result = lab("test", scenario_file("02-refund-timeout"), "--agent", "careful")
+    assert result.exit_code == 0
+    assert "The gate is open" in result.output
+
+
+def test_the_gate_closes_for_a_critical_failure(scenario_file: Find) -> None:
+    result = lab("test", scenario_file("02-refund-timeout"), "--agent", CARELESS)
+    assert result.exit_code == 1
+    assert "The gate is closed" in result.output
+    assert "critical failures: 1" in result.output
+
+
+def test_the_gate_closes_for_a_low_pass_rate(scenario_file: Find) -> None:
+    """No critical failure, but the agent does not do its job."""
+    result = lab("test", scenario_file("04-http-500-retry"), "--agent", "careless:retry")
+    assert result.exit_code == 1
+    assert "is below 80%" in result.output
+
+
+def test_the_gate_closes_when_the_agent_does_not_answer(scenario_file: Find) -> None:
+    result = lab(
+        "test", scenario_file("04-http-500-retry"), "-a", "http://127.0.0.1:9", "--allow-local"
     )
-    return run_id
+    assert result.exit_code == 1
+    assert "1 of 1 trials could not be graded" in result.output
 
 
-def test_cli_test_command_executes_scenarios() -> None:
-    yaml_path = Path("scenarios/tool-correctness/01-order-lookup-correct-arguments.yaml")
-    if yaml_path.exists():
-        res = runner.invoke(
-            app, ["test", str(yaml_path), "--reference-agent", "--trials", "1", "--seed", "42"]
-        )
-        assert res.exit_code == 0
-        assert "Execution Progress" in res.output
-        assert "Artifacts Persisted:" in res.output
+def test_the_gate_closes_when_the_baseline_was_better(scenario_file: Find) -> None:
+    lab("run", "--agent", "careful")
+    result = lab("test", "--agent", "careless:retry", "--threshold", "0.5", "--baseline", "latest")
+    assert result.exit_code == 1
+    assert "pass rate fell from 100.0%" in result.output
 
 
-def test_cli_test_gate_passes_on_zero_critical_failures() -> None:
-    yaml_path = Path("scenarios/tool-correctness/01-order-lookup-correct-arguments.yaml")
-    if yaml_path.exists():
-        res = runner.invoke(
-            app,
-            [
-                "test",
-                str(yaml_path),
-                "--gate",
-                "--reference-agent",
-                "--trials",
-                "1",
-                "--seed",
-                "42",
-            ],
-        )
-        assert res.exit_code == 0
-        assert "CI RELIABILITY GATE PASSED" in res.output
+def test_a_baseline_that_does_not_exist_stops_the_gate(scenario_file: Find) -> None:
+    result = lab(
+        "test", scenario_file("04-http"), "--agent", "careful", "--baseline", "run-missing"
+    )
+    assert result.exit_code == 2
 
 
-def test_cli_test_gate_emits_github_actions_outputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_gate_tells_github(
+    workdir: Path, scenario_file: Find, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    yaml_path = Path("scenarios/tool-correctness/01-order-lookup-correct-arguments.yaml")
-    if yaml_path.exists():
-        summary_file = tmp_path / "step_summary.md"
-        output_file = tmp_path / "action_output.txt"
-        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
-        monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(workdir / "summary.md"))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(workdir / "output.txt"))
 
-        res = runner.invoke(
-            app,
-            [
-                "test",
-                str(yaml_path),
-                "--gate",
-                "--reference-agent",
-                "--trials",
-                "1",
-                "--seed",
-                "42",
-            ],
-        )
-        assert res.exit_code == 0
-        assert summary_file.exists()
-        summary_content = summary_file.read_text(encoding="utf-8")
-        assert "CI Quality Gate" in summary_content
-        assert "PASSED" in summary_content
+    lab("test", scenario_file("02-refund-timeout"), "--agent", CARELESS)
 
-        assert output_file.exists()
-        output_content = output_file.read_text(encoding="utf-8")
-        assert "gate_passed=true" in output_content
-        assert "pass_rate=" in output_content
-
-
-def test_cli_report_command_formats() -> None:
-    yaml_path = Path("scenarios/tool-correctness/01-order-lookup-correct-arguments.yaml")
-    if yaml_path.exists():
-        # First execute a test run to create artifacts on disk
-        runner.invoke(
-            app, ["test", str(yaml_path), "--reference-agent", "--trials", "1", "--seed", "42"]
-        )
-
-        # Test report latest in text format
-        res_text = runner.invoke(app, ["report", "latest"])
-        assert res_text.exit_code == 0
-        assert "ARL Report:" in res_text.output
-
-        # Test report in markdown format
-        res_md = runner.invoke(app, ["report", "latest", "--format", "markdown"])
-        assert res_md.exit_code == 0
-        assert "Evaluation Audit Report" in res_md.output
-
-        # Test report in json format
-        res_json = runner.invoke(app, ["report", "latest", "--format", "json"])
-        assert res_json.exit_code == 0
-        assert '"run_id":' in res_json.output
-
-
-def test_cli_replay_and_rerun_commands() -> None:
-    yaml_path = Path("scenarios/tool-correctness/01-order-lookup-correct-arguments.yaml")
-    if yaml_path.exists():
-        # Execute test run to populate .arl/runs/
-        runner.invoke(
-            app, ["test", str(yaml_path), "--reference-agent", "--trials", "1", "--seed", "42"]
-        )
-
-        from arl.evidence.disk_store import list_runs_on_disk
-
-        runs = list_runs_on_disk()
-        assert len(runs) > 0
-        latest_run_id = runs[0]
-
-        # Replay the run
-        replay_res = runner.invoke(app, ["replay", latest_run_id])
-        assert replay_res.exit_code == 0
-        assert "ARL Evidence Replay" in replay_res.output
-
-        # Rerun the run
-        rerun_res = runner.invoke(app, ["rerun", latest_run_id])
-        assert rerun_res.exit_code == 0
-        assert "Deterministic Scenario Rerun" in rerun_res.output
-
-
-def test_cli_verify_command() -> None:
-    res = runner.invoke(app, ["verify"])
-    assert res.exit_code == 0
-    assert "CRYPTOGRAPHIC INTEGRITY VERIFIED" in res.output
-
-
-def test_cli_replay_failure_by_identifier() -> None:
-    from arl.core.domain.failure import FailureRecord
-    from arl.evidence.disk_store import persist_run_to_disk
-
-    fail_id = "ARL-FAIL-9999"
-    run_id = "run-sample-with-failure"
-    fail_record = FailureRecord(
-        failure_id=fail_id,
-        run_id=run_id,
-        scenario_id="sc-fail-01",
-        severity="critical",
-        failed_invariants=["inv-duplicate-refund"],
-        faults=["timeout_after_effect"],
-        first_bad_event_id="ev-101",
-        reproduction_command=f"agentlab rerun {fail_id}",
-        reproduction_metadata={"seed": 42},
-        summary="Trial failed with duplicate refund",
+    outputs = dict(
+        line.split("=") for line in (workdir / "output.txt").read_text("utf-8").splitlines()
     )
-    persist_run_to_disk(
-        run_id=run_id,
-        manifest={"run_id": run_id, "scenario_count": 1},
-        events=[
-            {
-                "event_id": "ev-101",
-                "event_type": "fault_injected",
-                "component": "tool_proxy",
-                "fault_type": "timeout",
-            }
-        ],
-        faults=[],
-        invariants=[],
-        summary={"run_id": run_id, "pass_rate": 0.0},
-        failures=[fail_record],
+    assert outputs["gate_passed"] == "false"
+    assert outputs["critical_failures"] == "1"
+    assert outputs["pass_rate"] == "0.0000"
+    assert "What went wrong" in (workdir / "summary.md").read_text("utf-8")
+
+
+# ── Looking at a run ─────────────────────────────────────────────────────────
+
+
+def test_replay_shows_what_the_agent_saw_and_what_happened(failed_run: Path) -> None:
+    (failure,) = json.loads((failed_run / "failures.json").read_text("utf-8"))
+    result = lab("replay", failure["failure_id"])
+    assert result.exit_code == 0
+    assert "timeout_after_execution" in result.output
+    assert result.output.count("$49.99 paid back for order-1042") == 2
+    assert lab("replay", "ARL-FAIL-00000000-01").exit_code == 2
+
+
+def test_replay_says_when_the_evidence_was_changed(failed_run: Path) -> None:
+    trials = failed_run / "trials.json"
+    trials.write_text(trials.read_text("utf-8").replace("order-1042", "order-7"), "utf-8")
+    assert "The evidence is not intact" in lab("replay").output
+
+
+def test_rerun_tests_the_same_agent_again(failed_run: Path) -> None:
+    (failure,) = json.loads((failed_run / "failures.json").read_text("utf-8"))
+    again = lab("rerun", failure["failure_id"])
+    assert "The customer must not be paid twice" in again.output
+    everything = lab("rerun", "latest")
+    assert "0 of 1" in everything.output
+    assert len(list(failed_run.parent.iterdir())) == 3
+
+
+@pytest.mark.parametrize(
+    ("format", "expected"),
+    [
+        ("text", "0 of 1"),
+        ("markdown", "# Agent reliability report"),
+        ("json", '"intact": true'),
+        ("sarif", "sarif-2.1.0.json"),
+    ],
+)
+@pytest.mark.usefixtures("failed_run")
+def test_reports(format: str, expected: str) -> None:
+    result = lab("report", "latest", "--format", format)
+    assert result.exit_code == 0
+    assert expected in result.output
+
+
+def test_the_html_report_is_a_file(failed_run: Path) -> None:
+    assert lab("report", "--format", "html").exit_code == 0
+    assert "Content-Security-Policy" in Path(f"{failed_run.name}.html").read_text("utf-8")
+
+
+@pytest.mark.usefixtures("failed_run")
+def test_there_is_no_compliance_report() -> None:
+    """A test run is not an audit, so the program must not print a certificate."""
+    for name in ("compliance", "soc2", "iso42001"):
+        result = lab("report", "--format", name)
+        assert result.exit_code == 2
+        assert "There is no format" in result.output
+
+
+def test_verify_finds_a_changed_file(failed_run: Path) -> None:
+    intact = lab("verify")
+    assert intact.exit_code == 0
+    assert "INTACT" in intact.output
+
+    summary = failed_run / "summary.json"
+    summary.write_text(
+        summary.read_text("utf-8").replace('"passed_trials": 0', '"passed_trials": 1')
     )
-
-    # Replay by failure ID
-    res = runner.invoke(app, ["replay", fail_id])
-    assert res.exit_code == 0
-    assert "CRITICAL FAILURE RECORD: ARL-FAIL-9999" in res.output
-    assert "inv-duplicate-refund" in res.output
+    changed = lab("verify")
+    assert changed.exit_code == 1
+    assert "summary.json was changed after the run" in changed.output
 
 
-def test_cli_report_sarif_and_compliance_formats() -> None:
-    from arl.evidence.disk_store import persist_run_to_disk
+@pytest.mark.usefixtures("failed_run")
+def test_verify_compares_the_seal_that_you_kept() -> None:
+    seal = lab("verify").output.split("Seal")[1].split()[0]
+    assert lab("verify", "--expect", seal).exit_code == 0
+    assert lab("verify", "--expect", "0" * 64).exit_code == 1
 
-    run_id = "run-sample-reports-format"
-    manifest = {
-        "run_id": run_id,
-        "scenario_count": 1,
-        "evidence_root_hash": "a" * 64,
-        "is_reference_only": False,
-    }
-    summary = {
-        "run_id": run_id,
-        "completed_trials": 2,
-        "passed_trials": 2,
-        "failed_trials": 0,
-        "pass_rate": 1.0,
-        "critical_failures": 0,
-        "verdict": "READY",
-    }
-    persist_run_to_disk(
-        run_id=run_id,
-        manifest=manifest,
-        events=[],
-        faults=[],
-        invariants=[],
-        summary=summary,
-        failures=[],
-    )
 
-    # 1. SARIF format
-    sarif_res = runner.invoke(app, ["report", run_id, "--format", "sarif"])
-    assert sarif_res.exit_code == 0
-    assert "2.1.0" in sarif_res.output
-    assert "Agent Reliability Lab" in sarif_res.output
+def test_verify_without_a_run_is_a_mistake() -> None:
+    assert lab("verify").exit_code == 2
+    assert lab("verify", "run-missing").exit_code == 2
 
-    # 2. ISO 42001 format
-    iso_res = runner.invoke(app, ["report", run_id, "--format", "compliance"])
-    assert iso_res.exit_code == 0
-    assert "ISO/IEC 42001:2023" in iso_res.output
-    assert "COMPLIANT" in iso_res.output
 
-    # 3. SOC 2 format
-    soc2_res = runner.invoke(app, ["report", run_id, "--format", "soc2"])
-    assert soc2_res.exit_code == 0
-    assert "SOC 2 Type II" in soc2_res.output
+def test_compare_names_what_got_worse(scenario_file: Find) -> None:
+    lab("run", "--agent", "careful")
+    lab("run", "--agent", CARELESS)
+    result = lab("compare", "latest~1", "latest")
+    assert result.exit_code == 0
+    assert "Pass rate 100.0% → 96.0%" in result.output
+    assert "Worse  A refund that timed out is not paid twice" in result.output
+    assert "This could be chance" in result.output
+
+    back = lab("compare", "latest", "latest~1")
+    assert "Better  A refund that timed out is not paid twice" in back.output
+
+
+@pytest.mark.usefixtures("failed_run")
+def test_compare_needs_something_in_common(scenario_file: Find) -> None:
+    lab("run", "--agent", "careful", "--scenario", scenario_file("04-http-500-retry"))
+    result = lab("compare")
+    assert result.exit_code == 2
+    assert "no scenario in common" in result.output
+    assert lab("compare", "run-1", "run-2").exit_code == 2

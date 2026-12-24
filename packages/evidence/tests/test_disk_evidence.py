@@ -11,7 +11,6 @@ from __future__ import annotations
 import tempfile
 
 from arl.core.domain.failure import FailureRecord
-from arl.core.domain.faults import FaultResult
 from arl.evidence.disk_store import list_runs_on_disk, load_run_from_disk, persist_run_to_disk
 from arl.grading_engine.invariants import InvariantResult, InvariantSeverity, InvariantStatus
 
@@ -30,14 +29,11 @@ def test_persist_and_load_run_disk_artifacts() -> None:
             {"event_id": "ev-2", "type": "fault_injected", "fault": "timeout_after_effect"},
         ]
         faults = [
-            FaultResult(
-                fault_id="flt-01",
-                injected=True,
-                target="refund.create",
-                observed_effect="TimeoutError after side effect committed",
-                side_effect_committed=True,
-                duration_ms=500,
-            )
+            {
+                "tool_call_id": "tc-1",
+                "target": "refund.create",
+                "fault_type": "timeout_after_execution",
+            }
         ]
         invariants = [
             InvariantResult(
