@@ -47,7 +47,7 @@ server = [
   "aiosqlite>=0.20",
   "asyncpg>=0.30",
   "fastapi>=0.120",
-  "sqlalchemy[asyncio]>=2.0.38",
+  "sqlalchemy[asyncio]>=2.1.10",
   "starlette>=0.48",
   "uvicorn>=0.32",
 ]
