@@ -22,7 +22,8 @@ jobs:
           - { os: ubuntu-latest, python: "3.12" }
           - { os: ubuntu-latest, python: "3.14" }
           - { os: windows-latest, python: "3.13" }
-          - { os: macos-latest, python: "3.13" }
+          # Jobs for ARM machines did not get one
+          - { os: macos-15-intel, python: "3.13" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
