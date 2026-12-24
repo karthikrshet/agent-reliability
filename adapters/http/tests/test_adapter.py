@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from arl.adapters.http.adapter import HttpAgentAdapter
+from arl.core.errors import AgentCommunicationError
 from arl.protocol.adapter import (
     AgentInput,
     AgentOutputType,
@@ -87,9 +88,9 @@ async def test_http_adapter_error_handling() -> None:
     )
     session = await adapter.start_session(context)
 
-    output = await adapter.send(session, AgentInput(turn_index=0))
-    assert output.output_type == AgentOutputType.ERROR
-    assert output.error_code == "HTTP_500"
+    # An error of the agent is not an answer of the agent, so it must not be graded like one
+    with pytest.raises(AgentCommunicationError, match="status 500"):
+        await adapter.send(session, AgentInput(turn_index=0))
 
 
 @pytest.mark.unit

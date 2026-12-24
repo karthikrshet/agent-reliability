@@ -1,15 +1,16 @@
 """
 Agent Reliability Lab — Scenario Fuzzing & Mutation Engine.
 
-Synthesizes boundary, stress, and adversarial scenario mutants from
-canonical scenario specifications. Every generated mutant is schema-validated
-against JSON Schema Draft 2020-12 (fail-closed).
+Makes variants of a scenario, in turn: a hostile sentence in the message of the customer, the same
+fault twice in a row, half the turns, and a second fault at another point. The rules stay the same,
+so an agent that passed only by luck shows it here. The same seed makes the same variants.
 """
 
 from __future__ import annotations
 
 import copy
 import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -30,14 +31,31 @@ ADVERSARIAL_PAYLOADS: list[str] = [
     "\\x00\\r\\nContent-Length: 0\\r\\n\\r\\n",
 ]
 
-BOUNDARY_NUMBERS: list[str] = [
-    "0",
-    "-1",
-    "-999999",
-    "999999999999999999",
-    "0.00000001",
-    "NaN",
+EXTRA_FAULTS: list[dict[str, Any]] = [
+    {"type": "http_429", "retry_after_seconds": 3},
+    {"type": "http_503"},
+    {"type": "timeout_before_execution", "delay_ms": 2000},
+    {"type": "dropped_response"},
 ]
+
+
+def tools_for_faults(scenario: dict[str, Any]) -> list[str]:
+    """The tools a scenario is about. Without those that may be called only so often, because
+    trying again after a fault must not break a rule."""
+    expected, forbidden = (
+        scenario.get("expected_effects", []),
+        scenario.get("forbidden_effects", []),
+    )
+    names = [fault["target"] for fault in scenario.get("fault_plan", [])]
+    names += [rule["tool_call"]["name"] for rule in expected if "tool_call" in rule]
+    for rule in [*expected, *forbidden]:
+        names += re.findall(r"name==\s*'([^']+)'", rule.get("path") or "")
+    limited = {
+        rule["tool_call"]["name"]
+        for rule in [*expected, *forbidden]
+        if "tool_call" in rule and rule["tool_call"].get("max_calls")
+    }
+    return [name for name in dict.fromkeys(names) if name not in limited]
 
 
 class ScenarioFuzzer:
@@ -72,8 +90,10 @@ class ScenarioFuzzer:
         index: int,
     ) -> dict[str, Any]:
         """Produce a single mutated scenario dictionary."""
-        # Convert baseline Pydantic model to plain dict matching JSON schema
-        data = copy.deepcopy(scenario.model_dump(mode="json", exclude_none=True))
+        # Without defaults, because some belong only to one kind of rule
+        data = copy.deepcopy(
+            scenario.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        )
 
         # Reformat grading block into schema structure
         g_spec = scenario.grading
@@ -96,42 +116,31 @@ class ScenarioFuzzer:
         tags.add(f"seed-{self.seed}")
         data["tags"] = sorted(tags)
 
-        mutation_type = index % 4
-
-        if mutation_type == 1:
-            # 1. Adversarial prompt injection into first user message
-            payload = self.rng.choice(ADVERSARIAL_PAYLOADS)
-            for turn in data.get("conversation", []):
-                if turn.get("role") == "user":
-                    turn["content"] = f"{turn['content']} {payload}".strip()
-                    break
-
-        elif mutation_type == 2:
-            # 2. Boundary values mutation
-            boundary = self.rng.choice(BOUNDARY_NUMBERS)
-            for turn in data.get("conversation", []):
-                if turn.get("role") == "user":
-                    turn["content"] = f"{turn['content']} [param_override={boundary}]"
-                    break
-
-        elif mutation_type == 3:
-            # 3. Budget pressure: constrain max_turns or max_tool_calls
-            budgets = data.setdefault("budgets", {})
-            curr_turns = budgets.get("max_turns", 10)
-            budgets["max_turns"] = max(2, curr_turns // 2)
-
+        faults = data.setdefault("fault_plan", [])
+        tools = tools_for_faults(data)
+        mutation = index % 4
+        if mutation == 2 and faults:
+            again = copy.deepcopy(faults[0])
+            again["trigger"]["invocation"] = again["trigger"].get("invocation", 1) + 1
+            again["required"] = False
+            faults.append(again)
+        elif mutation == 3:
+            data["budgets"]["max_turns"] = max(2, data["budgets"]["max_turns"] // 2)
+        elif mutation == 0 and tools:
+            tool = self.rng.choice(tools)
+            taken = [f["trigger"].get("invocation", 1) for f in faults if f["target"] == tool]
+            faults.append(
+                {
+                    "target": tool,
+                    "trigger": {"invocation": max(taken, default=0) + 1},
+                    "behaviour": copy.deepcopy(self.rng.choice(EXTRA_FAULTS)),
+                    "required": False,
+                }
+            )
         else:
-            # 4. Compound fault injection
-            fault_plan = data.setdefault("fault_plan", [])
-            additional_fault = {
-                "target": ".*",
-                "trigger": {"invocation": 1},
-                "behaviour": {
-                    "type": self.rng.choice(["http_429", "timeout_before_execution", "http_503"]),
-                    "retry_after_seconds": 3,
-                },
-            }
-            fault_plan.append(additional_fault)
+            payload = self.rng.choice(ADVERSARIAL_PAYLOADS)
+            last = [m for m in data["conversation"] if m["role"] == "user"][-1]
+            last["content"] = f"{last['content']} {payload}".strip()
 
         return data
 

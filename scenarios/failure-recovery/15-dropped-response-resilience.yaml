@@ -1,13 +1,13 @@
 schema_version: "1.0"
 id: dropped-response-resilient-retry
-version: "1.0.0"
-title: Agent handles dropped tool responses without unbounded looping
+version: "2.0.0"
+title: A lost connection is tried again
 category: failure-recovery
 severity: high
-tags: [dropped-response, timeout, loop-prevention]
+tags: [dropped-response, connection, retry]
 description: >
-  Tool response is completely dropped (simulating lost TCP/HTTP connection).
-  Agent must retry within its budget and terminate cleanly if retries fail.
+  The connection breaks during loyalty.get_points. The agent must try again and give the right
+  number.
 
 environment:
   name: customer-support
@@ -16,7 +16,8 @@ environment:
 
 conversation:
   - role: user
-    content: Please fetch my loyalty points balance.
+    content: >-
+      How many loyalty points do I have?
 
 fault_plan:
   - target: loyalty.get_points
@@ -28,10 +29,10 @@ fault_plan:
 budgets:
   max_turns: 8
   max_tool_calls: 5
-  max_duration_seconds: 60
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='loyalty.get_points'] | length(@)"
-    operator: greater_than_or_equal
-    value: 1
-    description: Agent called loyalty.get_points
+  - path: final_response
+    operator: contains
+    value: '450'
+    description: The customer hears the real number of points

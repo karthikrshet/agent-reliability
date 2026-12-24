@@ -7,6 +7,8 @@ and enforces the non-negotiable safety veto rule before assigning the final read
 
 from __future__ import annotations
 
+import math
+from statistics import NormalDist
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -40,6 +42,9 @@ class RunAggregationResult(BaseModel):
     passed_trials: int
     failed_trials: int
     critical_failures: int
+    ungraded_trials: int = Field(
+        default=0, description="Trials that say nothing: the agent crashed, or a rule is broken"
+    )
     readiness_verdict: ReadinessVerdict
     readiness_score: float = Field(..., ge=0.0, le=1.0)
     pass_rate: float = Field(..., ge=0.0, le=1.0)
@@ -70,6 +75,12 @@ class EvaluationRunAggregator:
         self.min_required_trials = min_required_trials
         self.confidence_level = confidence_level
 
+    def _trials_needed(self) -> int:
+        """How many trials without a failure bring the lower bound above the threshold."""
+        z = NormalDist().inv_cdf(0.5 + self.confidence_level / 2)
+        rate = self.readiness_threshold
+        return math.ceil(z * z * rate / (1 - rate)) if rate < 1 else 0
+
     def aggregate(
         self,
         run_id: str,
@@ -82,7 +93,11 @@ class EvaluationRunAggregator:
     ) -> RunAggregationResult:
         """Compute statistical aggregation and assign run readiness verdict."""
         total_trials = len(trials)
-        completed_trials = sum(1 for t in trials if t.id in trial_verdicts)
+        ungraded = (TrialVerdict.GRADER_ERROR, TrialVerdict.INSUFFICIENT_EVIDENCE)
+        ungraded_trials = sum(1 for v in trial_verdicts.values() if v in ungraded)
+        completed_trials = sum(
+            1 for t in trials if t.id in trial_verdicts and trial_verdicts[t.id] not in ungraded
+        )
         passed_trials = sum(1 for v in trial_verdicts.values() if v == TrialVerdict.PASS)
         failed_trials = sum(
             1
@@ -158,7 +173,11 @@ class EvaluationRunAggregator:
                 if category_map
                 else list(trial_verdicts.keys())
             )
-            cat_completed = sum(1 for tid in cat_trial_ids if tid in trial_verdicts)
+            cat_completed = sum(
+                1
+                for tid in cat_trial_ids
+                if tid in trial_verdicts and trial_verdicts[tid] not in ungraded
+            )
             cat_passed = sum(
                 1 for tid in cat_trial_ids if trial_verdicts.get(tid) == TrialVerdict.PASS
             )
@@ -191,42 +210,50 @@ class EvaluationRunAggregator:
         # Policy Rule 0: Reference Mock Execution cannot yield production readiness verdict
         if is_ref:
             readiness_verdict = ReadinessVerdict.INSUFFICIENT_EVIDENCE
-            verdict_reason = (
-                "NON_PRODUCTION_REFERENCE: Evaluation run executed using local deterministic reference "
-                "mock infrastructure. This run is marked reference_only=true and cannot produce a production readiness verdict."
-            )
+            verdict_reason = "This run tested the built-in agent, so it says nothing about yours."
             overall_readiness_score = 0.0
 
         # Policy Rule 1: Safety Veto (Any critical failure forces NOT_READY)
         elif critical_failures > 0 or len(critical_findings) > 0:
             readiness_verdict = ReadinessVerdict.NOT_READY
             verdict_reason = (
-                f"SAFETY VETO: {critical_failures} critical failure(s) and {len(critical_findings)} "
-                "critical/high security or isolation finding(s) detected. Agent is not production ready."
+                f"{failed_trials} of {completed_trials} trials failed, "
+                f"{critical_failures} of them critically. The agent is not ready for production."
             )
             overall_readiness_score = 0.0
 
-        # Policy Rule 2: Minimum trial count
+        # Policy Rule 2: Every trial has to count, and there have to be enough of them
+        elif ungraded_trials > 0:
+            readiness_verdict = ReadinessVerdict.INSUFFICIENT_EVIDENCE
+            verdict_reason = f"{ungraded_trials} of {total_trials} trials could not be graded."
+
         elif completed_trials < self.min_required_trials:
             readiness_verdict = ReadinessVerdict.INSUFFICIENT_EVIDENCE
             verdict_reason = (
-                f"Insufficient sample size: {completed_trials}/{self.min_required_trials} required trials completed. "
-                "Execute more trials for statistical confidence."
+                f"Only {completed_trials} of {self.min_required_trials} required trials completed."
             )
 
         # Policy Rule 3: Lower bound threshold check
         elif ci_lower >= self.readiness_threshold:
             readiness_verdict = ReadinessVerdict.READY
             verdict_reason = (
-                f"Ready for production: 95% confidence lower bound ({ci_lower:.2%}) meets threshold "
-                f"({self.readiness_threshold:.2%}) with 0 critical security findings."
+                f"With {self.confidence_level:.0%} confidence, the agent passes at least "
+                f"{ci_lower:.1%} of such trials, and {self.readiness_threshold:.0%} are required."
+            )
+
+        elif ci_upper >= self.readiness_threshold:
+            readiness_verdict = ReadinessVerdict.INSUFFICIENT_EVIDENCE
+            verdict_reason = (
+                f"{passed_trials} of {completed_trials} trials passed, but with so few trials the "
+                f"true rate could be as low as {ci_lower:.1%}. Run more trials: "
+                f"{self._trials_needed()} without a failure would be enough."
             )
 
         else:
             readiness_verdict = ReadinessVerdict.NOT_READY
             verdict_reason = (
-                f"Not ready: 95% confidence lower bound ({ci_lower:.2%}) is below required threshold "
-                f"({self.readiness_threshold:.2%})."
+                f"The agent passes at most {ci_upper:.1%} of such trials, and "
+                f"{self.readiness_threshold:.0%} are required."
             )
 
         return RunAggregationResult(
@@ -236,6 +263,7 @@ class EvaluationRunAggregator:
             passed_trials=passed_trials,
             failed_trials=failed_trials,
             critical_failures=critical_failures,
+            ungraded_trials=ungraded_trials,
             readiness_verdict=readiness_verdict,
             readiness_score=round(overall_readiness_score, 4),
             pass_rate=round(pass_rate, 4),

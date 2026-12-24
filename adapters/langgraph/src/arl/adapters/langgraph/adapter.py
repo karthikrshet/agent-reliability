@@ -25,6 +25,7 @@ from arl.protocol.adapter import (
     InterruptionResolution,
     SessionContext,
     ToolCallRecord,
+    tool_result_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,11 +88,10 @@ class LangGraphAgentAdapter(AgentAdapter):
 
     async def start_session(self, context: SessionContext) -> AgentSession:
         """Initialize a new agent session for a trial."""
+        # The conversation itself comes with the first send()
         normalized_messages: list[dict[str, Any]] = []
-        for msg in context.initial_messages:
-            role = msg.get("role", "user")
-            content = msg.get("content", "")
-            normalized_messages.append({"role": role, "content": content})
+        if context.instructions:
+            normalized_messages.append({"role": "system", "content": context.instructions})
 
         adapter_state: dict[str, Any] = {
             self.state_key: normalized_messages,
@@ -117,8 +117,8 @@ class LangGraphAgentAdapter(AgentAdapter):
             for tr in message.tool_results:
                 tool_msg = {
                     "role": "tool",
-                    "content": tr.get("content", tr.get("result", "")),
-                    "tool_call_id": tr.get("tool_call_id") or tr.get("call_id") or "call_default",
+                    "content": tool_result_text(tr),
+                    "tool_call_id": tr["tool_call_id"],
                 }
                 messages.append(tool_msg)
 

@@ -1,6 +1,6 @@
 [project]
 name = "arl-adapter-http"
-version = "0.1.0"
+version = "1.0.0"
 description = "Agent Reliability Lab — HTTP/REST agent adapter with SSRF protection"
 requires-python = ">=3.12"
 dependencies = [

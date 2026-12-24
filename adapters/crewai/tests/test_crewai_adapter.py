@@ -127,7 +127,8 @@ async def test_crewai_adapter_tool_call_turn(mock_session_context: SessionContex
     # Turn 2: tool result passed back
     tool_result = {
         "tool_call_id": "tc_crew_01",
-        "result": {"article": "KB-101", "title": "Reset steps"},
+        "output": {"article": "KB-101", "title": "Reset steps"},
+        "is_error": False,
     }
     out2 = await adapter.send_input(
         session,

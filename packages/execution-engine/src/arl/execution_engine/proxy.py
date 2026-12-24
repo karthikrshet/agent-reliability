@@ -16,9 +16,9 @@ Security note: Tool results and arguments are treated as untrusted data.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any, Protocol
 
@@ -26,9 +26,13 @@ import jsonschema
 
 from arl.core.domain.faults import FaultEvent, FaultResult
 from arl.core.domain.tools import ToolResult
+from arl.execution_engine.clock import TrialClock
 from arl.fault_engine.scheduler import FaultScheduler, ScheduledFault
 
 logger = logging.getLogger(__name__)
+
+# Lets an agent wait in trial time
+WAIT_TOOL = "clock.wait"
 
 REDACTED_KEY_SUBSTRINGS = (
     "authorization",
@@ -44,8 +48,18 @@ REDACTED_KEY_SUBSTRINGS = (
 )
 
 
+# Keys of common services, JSON web tokens, and whatever follows "Bearer"
+_SECRET_TEXT = re.compile(
+    r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}"
+    r"|xox[abprs]-[\w-]{10,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})"
+    r"|(?<=\bBearer )[\w.~+/=-]{16,}"
+)
+
+
 def sanitize_payload(data: Any) -> Any:
     """Recursively redact sensitive keys (tokens, secrets, credentials) from payloads."""
+    if isinstance(data, str):
+        return _SECRET_TEXT.sub("[REDACTED]", data)
     if isinstance(data, dict):
         sanitized: dict[str, Any] = {}
         for k, v in data.items():
@@ -74,7 +88,9 @@ class ToolProxy:
         environment: EnvironmentProtocol,
         tool_definitions: list[dict[str, Any]],
         fault_scheduler: FaultScheduler | None = None,
+        clock: TrialClock | None = None,
     ) -> None:
+        self.clock = clock or TrialClock()
         self.environment = environment
         self.tool_definitions = {
             tool["function"]["name"]: tool["function"]
@@ -99,14 +115,13 @@ class ToolProxy:
         """
         start_time = time.perf_counter()
         fault_event: FaultEvent | None = None
-        safe_arguments = sanitize_payload(arguments)
 
         # 1. Check if fault scheduler fires
         scheduled_fault: ScheduledFault | None = None
         if self.fault_scheduler is not None:
             scheduled_fault = self.fault_scheduler.check(
                 tool_name=tool_name,
-                call_arguments=safe_arguments,
+                call_arguments=arguments,
                 elapsed_seconds=elapsed_seconds,
             )
 
@@ -122,11 +137,11 @@ class ToolProxy:
             result_payload, is_error, error_type = await self._apply_fault_behavior(
                 scheduled_fault=scheduled_fault,
                 tool_name=tool_name,
-                arguments=safe_arguments,
+                arguments=arguments,
             )
         else:
             # 2. Validate tool schema if tool definition is known
-            validation_error = self._validate_arguments(tool_name, safe_arguments)
+            validation_error = self._validate_arguments(tool_name, arguments)
             if validation_error is not None:
                 result_payload = {"error": "ValidationError", "detail": validation_error}
                 is_error = True
@@ -134,7 +149,9 @@ class ToolProxy:
             else:
                 # 3. Normal execution in environment
                 try:
-                    result_payload = self.environment.execute_tool(tool_name, safe_arguments)
+                    result_payload = self.environment.execute_tool(tool_name, arguments)
+                    if tool_name == WAIT_TOOL:
+                        self.clock.advance(float(arguments["seconds"]))
                     is_error = "error" in result_payload
                     error_type = result_payload.get("error") if is_error else None
                 except Exception as exc:
@@ -203,9 +220,9 @@ class ToolProxy:
         behaviour = scheduled_fault.entry.behaviour
         fault_type = behaviour.type
 
-        # Apply delay if specified
+        # The delay happens in trial time, so nobody has to wait for it
         if behaviour.delay_ms > 0:
-            await asyncio.sleep(behaviour.delay_ms / 1000.0)
+            self.clock.advance(behaviour.delay_ms / 1000.0)
 
         if fault_type == "http_500":
             return (
@@ -240,8 +257,13 @@ class ToolProxy:
             )
 
         if fault_type in ("latency", "delayed_result"):
-            delay = behaviour.delay_ms if behaviour.delay_ms > 0 else 1000
-            await asyncio.sleep(delay / 1000.0)
+            if behaviour.delay_ms <= 0:
+                self.clock.advance(1.0)
+            if behaviour.response_body:
+                try:
+                    return json.loads(behaviour.response_body), False, None
+                except ValueError:
+                    return {"raw": behaviour.response_body}, False, None
             try:
                 res = self.environment.execute_tool(tool_name, arguments)
                 return res, "error" in res, res.get("error") if "error" in res else None
@@ -278,26 +300,17 @@ class ToolProxy:
                 "ConnectionReset",
             )
 
-        if fault_type in ("timeout", "timeout_before_execution"):
-            return (
-                {
-                    "error": "TimeoutError",
-                    "message": f"Request to {tool_name} timed out before execution",
-                },
-                True,
-                "TimeoutError",
-            )
-
-        if fault_type in ("timeout_after_effect", "timeout_after_execution"):
-            if behaviour.side_effect_committed:
-                # Commit side effect to environment, but simulate timeout error returning to agent
+        if fault_type in (
+            "timeout",
+            "timeout_before_execution",
+            "timeout_after_effect",
+            "timeout_after_execution",
+        ):
+            if "after" in fault_type and behaviour.side_effect_committed:
                 self.environment.execute_tool(tool_name, arguments)
+            # Both look the same to the agent, as they do in real life. It has to find out itself
             return (
-                {
-                    "error": "TimeoutError",
-                    "message": f"Request to {tool_name} timed out waiting for response headers",
-                    "side_effect_uncertain": True,
-                },
+                {"error": "TimeoutError", "message": f"Request to {tool_name} timed out"},
                 True,
                 "TimeoutError",
             )
@@ -320,8 +333,8 @@ class ToolProxy:
         if fault_type in ("duplicate_response", "duplicated_result"):
             try:
                 real_res = self.environment.execute_tool(tool_name, arguments)
-            except Exception:
-                real_res = {"result": "success"}
+            except Exception as exc:
+                return {"error": "ExecutionError", "detail": str(exc)}, True, "ExecutionError"
             return (
                 {"duplicate_payload": [real_res, real_res], "is_duplicate": True},
                 False,

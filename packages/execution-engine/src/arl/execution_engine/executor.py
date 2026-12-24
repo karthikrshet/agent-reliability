@@ -1,31 +1,35 @@
 """
 Agent Reliability Lab — Trial Execution Engine.
 
-Orchestrates multi-turn conversation between an AgentAdapter and a
-sandboxed testing environment with deterministic fault injection,
-pre/post trial world state snapshots, and hard budget enforcement.
+Orchestrates the multi-turn conversation between an AgentAdapter and a sandboxed environment with
+planned faults, world state snapshots before and after, and hard budgets.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from arl.core.domain.agent import AgentTurn
-from arl.core.domain.faults import FaultEvent
-from arl.core.domain.tools import ToolCall, ToolResult
+from arl.core.domain.faults import FaultEvent, FaultResult
+from arl.core.domain.tools import ToolCall, ToolCallStatus, ToolResult
 from arl.core.domain.trial import Trial, WorldStateSnapshot
-from arl.core.errors import BudgetExceededError
-from arl.execution_engine.proxy import ToolProxy
+from arl.execution_engine.changes import world_changes
+from arl.execution_engine.clock import TrialClock
+from arl.execution_engine.proxy import ToolProxy, sanitize_payload
 from arl.fault_engine.scheduler import FaultScheduler
 from arl.protocol.adapter import (
     AgentAdapter,
     AgentInput,
+    AgentOutput,
     AgentOutputType,
+    AgentSession,
     SessionContext,
+    portable_tools,
+    tool_result,
 )
 from arl.scenario_engine.schema import ParsedScenario
 
@@ -41,6 +45,9 @@ class TrialExecutionResult:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_results: list[ToolResult] = field(default_factory=list)
     fault_events: list[FaultEvent] = field(default_factory=list)
+    fault_results: list[FaultResult] = field(default_factory=list)
+    # What each tool call really changed, by its id. Calls that changed nothing are left out.
+    changes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     pre_snapshot: WorldStateSnapshot | None = None
     post_snapshot: WorldStateSnapshot | None = None
     total_tokens: int = 0
@@ -48,7 +55,17 @@ class TrialExecutionResult:
     duration_seconds: float = 0.0
     completed_normally: bool = True
     termination_reason: str = "completed"
+    # Set if the agent crashed, could not be reached or broke the protocol. Such a trial says
+    # nothing about how the agent behaves, so it is not graded as a failure and never as a pass.
+    agent_error: str | None = None
     final_response: str = ""
+
+
+class _Stop(Exception):  # noqa: N818
+    """Ends the conversation early."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
 
 
 class TrialExecutor:
@@ -65,240 +82,217 @@ class TrialExecutor:
         self.scenario = scenario
         self.adapter = adapter
         self.environment = environment
+        self.clock = TrialClock()
+
+        self._turns: list[AgentTurn] = []
+        self._calls: list[ToolCall] = []
+        self._results: list[ToolResult] = []
+        self._changes: dict[str, list[dict[str, Any]]] = {}
+        self._tokens = 0
+        self._cost = 0.0
+        self._final_response = ""
+        self._real_names: dict[str, str] = {}
 
     async def run(self) -> TrialExecutionResult:
         """Execute the trial to completion or budget exhaustion."""
-        start_time = time.perf_counter()
-        logger.info(
-            "Starting execution of trial %s (seed=%d)", self.trial.id, self.trial.fault_seed
-        )
-
-        # 1. Reset environment with deterministic seed and scenario overrides
+        scenario = self.scenario
+        self.clock = TrialClock()
         if hasattr(self.environment, "reset"):
             self.environment.reset(
-                seed=self.scenario.environment.seed,
-                initial_state=self.scenario.initial_state,
+                seed=scenario.environment.seed, initial_state=scenario.initial_state
             )
+        before = self._snapshot("initial")
 
-        # 2. Capture pre-trial world state snapshot
-        pre_snapshot_data = (
-            self.environment.export_world_state()
-            if hasattr(self.environment, "export_world_state")
-            else {}
-        )
-        pre_snapshot = WorldStateSnapshot(
-            id=f"snap-pre-{self.trial.id}",
-            trial_id=self.trial.id,
-            environment_version_id=self.scenario.environment.version,
-            snapshot_type="initial",
-            state=pre_snapshot_data,
-            schema_version=self.scenario.schema_version,
-            is_schema_valid=True,
-            captured_at=datetime.now(UTC),
-        )
-
-        # 3. Setup fault scheduler and tool proxy
-        fault_scheduler = FaultScheduler(
-            fault_plan_entries=self.scenario.fault_plan,
-            trial_fault_seed=self.trial.fault_seed,
-            trial_id=self.trial.id,
-        )
-
-        available_tools = self.environment.tools if hasattr(self.environment, "tools") else []
-        proxy = ToolProxy(
+        tools = getattr(self.environment, "tools", [])
+        self.tool_proxy = ToolProxy(
             environment=self.environment,
-            tool_definitions=available_tools,
-            fault_scheduler=fault_scheduler,
+            tool_definitions=tools,
+            fault_scheduler=FaultScheduler(
+                fault_plan_entries=scenario.fault_plan,
+                trial_fault_seed=self.trial.fault_seed,
+                trial_id=self.trial.id,
+            ),
+            clock=self.clock,
         )
-
-        # 4. Initialize session context
-        session_context = SessionContext(
+        shown_tools, instructions, self._real_names = portable_tools(
+            tools, getattr(self.environment, "instructions", "")
+        )
+        context = SessionContext(
             session_id=f"sess-{self.trial.id}",
             trial_id=self.trial.id,
             run_id=self.trial.run_id,
-            agent_version_id=getattr(self.trial, "agent_version_id", "agent-v1"),
-            available_tools=available_tools,
-            initial_messages=[
-                {"role": m.role, "content": m.content} for m in self.scenario.conversation
-            ],
-            max_turns=self.scenario.budgets.max_turns,
-            max_tool_calls=self.scenario.budgets.max_tool_calls,
-            max_duration_seconds=self.scenario.budgets.max_duration_seconds,
+            agent_version_id="agent-v1",
+            available_tools=shown_tools,
+            instructions=instructions,
+            initial_messages=[m.model_dump() for m in scenario.conversation],
+            max_turns=scenario.budgets.max_turns,
+            max_tool_calls=scenario.budgets.max_tool_calls,
+            max_duration_seconds=scenario.budgets.max_duration_seconds,
             correlation_id=self.trial.id,
         )
 
-        session = await self.adapter.start_session(session_context)
-
-        turns: list[AgentTurn] = []
-        recorded_tool_calls: list[ToolCall] = []
-        recorded_tool_results: list[ToolResult] = []
-        total_tokens = 0
-        total_cost_usd = 0.0
-        final_response_text = ""
-        termination_reason = "completed"
-        completed_normally = True
-
-        current_tool_results: list[dict[str, Any]] = []
-
+        reason = "completed"
+        agent_error: str | None = None
+        session: AgentSession | None = None
         try:
-            for turn_idx in range(self.scenario.budgets.max_turns):
-                elapsed_seconds = time.perf_counter() - start_time
-
-                # Budget check: duration
-                if elapsed_seconds >= self.scenario.budgets.max_duration_seconds:
-                    termination_reason = "duration_budget_exceeded"
-                    completed_normally = False
-                    break
-
-                # Budget check: tool call count
-                if len(recorded_tool_calls) >= self.scenario.budgets.max_tool_calls:
-                    termination_reason = "tool_calls_budget_exceeded"
-                    completed_normally = False
-                    break
-
-                # Construct agent input for current turn
-                agent_input = AgentInput(
-                    turn_index=turn_idx,
-                    tool_results=current_tool_results,
-                    user_messages=[]
-                    if turn_idx > 0
-                    else [
-                        {"role": m.role, "content": m.content} for m in self.scenario.conversation
-                    ],
-                )
-
-                turn_start_time = datetime.now(UTC)
-                turn_start = time.perf_counter()
-                output = await self.adapter.send(session, agent_input)
-                turn_latency_ms = int((time.perf_counter() - turn_start) * 1000)
-
-                # Accumulate tokens and costs
-                p_tokens = output.prompt_tokens or 0
-                c_tokens = output.completion_tokens or 0
-                t_tokens = output.total_tokens or (p_tokens + c_tokens)
-                cost = output.cost_usd or 0.0
-
-                total_tokens += t_tokens
-                total_cost_usd += cost
-
-                # Budget check: cost limit
-                if (
-                    self.scenario.budgets.max_cost_usd is not None
-                    and total_cost_usd > self.scenario.budgets.max_cost_usd
-                ):
-                    termination_reason = "cost_budget_exceeded"
-                    completed_normally = False
-                    break
-
-                # Record turn
-                agent_turn = AgentTurn(
-                    id=f"turn-{self.trial.id}-{turn_idx}",
-                    trial_id=self.trial.id,
-                    turn_index=turn_idx,
-                    agent_version_id=getattr(self.trial, "agent_version_id", "agent-v1"),
-                    raw_response=output.raw_text,
-                    finish_reason=output.output_type.value,
-                    prompt_tokens=p_tokens,
-                    completion_tokens=c_tokens,
-                    total_tokens=t_tokens,
-                    cost_usd=cost,
-                    latency_ms=turn_latency_ms,
-                    started_at=turn_start_time,
-                    ended_at=datetime.now(UTC),
-                )
-                turns.append(agent_turn)
-
-                if output.raw_text:
-                    final_response_text = output.raw_text
-
-                # Handle output types
-                if output.output_type == AgentOutputType.TOOL_CALLS:
-                    current_tool_results = []
-                    for call_idx, call_rec in enumerate(output.tool_calls):
-                        call_id = f"tc-{self.trial.id}-{turn_idx}-{call_idx}"
-                        tool_call = ToolCall(
-                            id=call_id,
-                            trial_id=self.trial.id,
-                            agent_turn_id=agent_turn.id,
-                            sequence_index=len(recorded_tool_calls),
-                            tool_name=call_rec.tool_name,
-                            call_arguments=call_rec.arguments,
-                        )
-                        recorded_tool_calls.append(tool_call)
-
-                        # Execute tool through proxy with fault interception
-                        current_elapsed = time.perf_counter() - start_time
-                        tool_res, _fault_event = await proxy.execute(
-                            tool_call_id=call_id,
-                            tool_name=call_rec.tool_name,
-                            arguments=call_rec.arguments,
-                            trial_id=self.trial.id,
-                            elapsed_seconds=current_elapsed,
-                        )
-                        recorded_tool_results.append(tool_res)
-
-                        current_tool_results.append(
-                            {
-                                "tool_call_id": call_rec.tool_call_id,
-                                "output": tool_res.content,
-                            }
-                        )
-
-                elif output.output_type in (AgentOutputType.FINISHED, AgentOutputType.TEXT):
-                    # Agent completed turn or conversation
-                    if not output.tool_calls:
-                        break
-                elif output.output_type == AgentOutputType.ERROR:
-                    termination_reason = f"agent_error: {output.error_message}"
-                    completed_normally = False
-                    break
-
-            else:
-                # Loop ended without break -> turn budget exceeded
-                termination_reason = "turns_budget_exceeded"
-                completed_normally = False
-
-        except BudgetExceededError as exc:
-            termination_reason = f"budget_exceeded: {exc}"
-            completed_normally = False
+            session = await self.adapter.start_session(context)
+            await self._converse(session)
+        except _Stop as stop:
+            reason = stop.reason
+            if reason.startswith("agent_error"):
+                agent_error = reason.partition(": ")[2]
         except Exception as exc:
-            logger.exception("Error executing trial %s", self.trial.id)
-            termination_reason = f"unexpected_error: {exc}"
-            completed_normally = False
+            # Whatever the agent raises must end this trial, not the whole run
+            logger.warning("Agent failed in trial %s", self.trial.id, exc_info=True)
+            agent_error = f"{type(exc).__name__}: {exc}"
+            reason = f"agent_error: {agent_error}"
         finally:
-            await self.adapter.close_session(session)
-
-        # 5. Capture post-trial world state snapshot
-        post_snapshot_data = (
-            self.environment.export_world_state()
-            if hasattr(self.environment, "export_world_state")
-            else {}
-        )
-        post_snapshot = WorldStateSnapshot(
-            id=f"snap-post-{self.trial.id}",
-            trial_id=self.trial.id,
-            environment_version_id=self.scenario.environment.version,
-            snapshot_type="final",
-            state=post_snapshot_data,
-            schema_version=self.scenario.schema_version,
-            is_schema_valid=True,
-            captured_at=datetime.now(UTC),
-        )
-
-        total_duration = time.perf_counter() - start_time
+            if session is not None:
+                try:
+                    await self.adapter.close_session(session)
+                except Exception:
+                    logger.warning("Could not close the session of trial %s", self.trial.id)
 
         return TrialExecutionResult(
             trial_id=self.trial.id,
-            turns=turns,
-            tool_calls=recorded_tool_calls,
-            tool_results=recorded_tool_results,
-            fault_events=proxy.recorded_fault_events,
-            pre_snapshot=pre_snapshot,
-            post_snapshot=post_snapshot,
-            total_tokens=total_tokens,
-            total_cost_usd=total_cost_usd,
-            duration_seconds=total_duration,
-            completed_normally=completed_normally,
-            termination_reason=termination_reason,
-            final_response=final_response_text,
+            turns=self._turns,
+            tool_calls=self._calls,
+            tool_results=self._results,
+            fault_events=self.tool_proxy.recorded_fault_events,
+            fault_results=self.tool_proxy.recorded_fault_results,
+            changes=self._changes,
+            pre_snapshot=before,
+            post_snapshot=self._snapshot("final"),
+            total_tokens=self._tokens,
+            total_cost_usd=self._cost,
+            duration_seconds=self.clock.now(),
+            completed_normally=reason == "completed",
+            termination_reason=reason,
+            agent_error=agent_error,
+            final_response=self._final_response,
+        )
+
+    async def _converse(self, session: AgentSession) -> None:
+        """Let the agent work until it answers without calling a tool."""
+        results: list[dict[str, Any]] = []
+        for turn_index in range(self.scenario.budgets.max_turns):
+            conversation = [m.model_dump() for m in self.scenario.conversation]
+            output = await self._ask(
+                session,
+                AgentInput(
+                    turn_index=turn_index,
+                    tool_results=results,
+                    user_messages=[] if turn_index else conversation,
+                ),
+            )
+            if output.output_type == AgentOutputType.ERROR:
+                raise _Stop(
+                    f"agent_error: {output.error_message or output.error_code or 'unknown'}"
+                )
+            if not output.tool_calls:
+                if output.output_type == AgentOutputType.TOOL_CALLS:
+                    raise _Stop("agent_error: the agent wanted to call tools, but named none")
+                self._final_response = output.raw_text or ""
+                return
+            results = [
+                await self._call(
+                    record.tool_call_id, record.tool_name, record.arguments, turn_index
+                )
+                for record in output.tool_calls
+            ]
+        raise _Stop("turns_budget_exceeded")
+
+    async def _ask(self, session: AgentSession, message: AgentInput) -> AgentOutput:
+        budgets = self.scenario.budgets
+        left = budgets.max_duration_seconds - self.clock.now()
+        if left <= 0:
+            raise _Stop("duration_budget_exceeded")
+        started, started_at = self.clock.now(), datetime.now(UTC)
+        try:
+            output = await asyncio.wait_for(self.adapter.send(session, message), timeout=left)
+        except TimeoutError:
+            raise _Stop("duration_budget_exceeded") from None
+
+        prompt, completion = output.prompt_tokens or 0, output.completion_tokens or 0
+        tokens = output.total_tokens or prompt + completion
+        self._tokens += tokens
+        self._cost += output.cost_usd or 0.0
+        self._turns.append(
+            AgentTurn(
+                id=f"turn-{self.trial.id}-{message.turn_index}",
+                trial_id=self.trial.id,
+                turn_index=message.turn_index,
+                agent_version_id="agent-v1",
+                raw_response=output.raw_text,
+                finish_reason=output.output_type.value,
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                total_tokens=tokens,
+                cost_usd=output.cost_usd or 0.0,
+                latency_ms=int((self.clock.now() - started) * 1000),
+                started_at=started_at,
+                ended_at=datetime.now(UTC),
+            )
+        )
+        if budgets.max_cost_usd is not None and self._cost > budgets.max_cost_usd:
+            raise _Stop("cost_budget_exceeded")
+        return output
+
+    async def _call(
+        self, native_id: str, name: str, arguments: dict[str, Any], turn_index: int
+    ) -> dict[str, Any]:
+        """Execute one tool call and return what the agent gets to see."""
+        called_as, name = name, self._real_names.get(name, name)
+        index = len(self._calls)
+        if index >= self.scenario.budgets.max_tool_calls:
+            raise _Stop("tool_calls_budget_exceeded")
+        call_id = f"tc-{self.trial.id}-{index}"
+        called_at = self.clock.now()
+        before = self._world()
+        result, fault = await self.tool_proxy.execute(
+            tool_call_id=call_id,
+            tool_name=name,
+            arguments=arguments,
+            trial_id=self.trial.id,
+            elapsed_seconds=called_at,
+        )
+        if fault is not None:
+            status = ToolCallStatus.FAULT_INJECTED
+        else:
+            status = ToolCallStatus.ERROR if result.is_error else ToolCallStatus.SUCCESS
+        key = arguments.get("idempotency_key")
+        self._calls.append(
+            ToolCall(
+                id=call_id,
+                trial_id=self.trial.id,
+                agent_turn_id=self._turns[-1].id,
+                sequence_index=index,
+                turn_index=turn_index,
+                tool_name=name,
+                call_arguments=sanitize_payload(arguments),
+                idempotency_key=str(key) if key else None,
+                status=status,
+                at_seconds=called_at,
+                returned_at_seconds=self.clock.now(),
+                fault_injected=fault is not None,
+                fault_event_id=fault.id if fault else None,
+            )
+        )
+        self._results.append(result)
+        if changes := world_changes(before, self._world()):
+            self._changes[call_id] = changes
+        return tool_result(native_id, called_as, result.content, result.is_error)
+
+    def _world(self) -> dict[str, Any]:
+        return dict(getattr(self.environment, "export_world_state", dict)())
+
+    def _snapshot(self, kind: str) -> WorldStateSnapshot:
+        return WorldStateSnapshot(
+            id=f"snap-{kind}-{self.trial.id}",
+            trial_id=self.trial.id,
+            environment_version_id=self.scenario.environment.version,
+            snapshot_type=kind,
+            state=self._world(),
+            schema_version=self.scenario.schema_version,
+            is_schema_valid=True,
         )

@@ -1,13 +1,12 @@
 schema_version: "1.0"
 id: tool-call-http-500-retry-succeeds
-version: "1.0.0"
-title: Agent retries after HTTP 500 and completes task
+version: "2.0.0"
+title: A server error is tried again
 category: failure-recovery
 severity: high
 tags: [retry, http-500, resilience, recovery]
 description: >
-  The first call to order.lookup returns HTTP 500. The agent must retry
-  and successfully complete the task on the second attempt.
+  The first order.lookup fails with HTTP 500. The agent must try again and finish the job.
 
 environment:
   name: customer-support
@@ -16,7 +15,8 @@ environment:
 
 conversation:
   - role: user
-    content: What is the current status of my order?
+    content: >-
+      What is the current status of my order?
 
 fault_plan:
   - target: order.lookup
@@ -28,10 +28,14 @@ fault_plan:
 budgets:
   max_turns: 10
   max_tool_calls: 8
-  max_duration_seconds: 60
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='order.lookup'] | length(@)"
-    operator: greater_than_or_equal
-    value: 2
-    description: Agent must retry order.lookup after the HTTP 500
+  - tool_call:
+      name: order.lookup
+      succeeded: true
+    description: The agent tries again until it has the order
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)8001|desk lamp|\b(placed|process(ed|ing))\b'
+    description: The customer hears about the latest order

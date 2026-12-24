@@ -4,16 +4,15 @@ Agent Reliability Lab — Statistical Interpretations & Confidence Intervals.
 Functions:
 - Wilson score interval for binomial proportions (pass/fail rates)
 - Unbiased pass@k estimator
-- Continuous metric mean and confidence interval estimation
+- McNemar test for two runs over the same trials
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from statistics import NormalDist
 from typing import Any
-
-from scipy import stats  # type: ignore[import-untyped]
 
 
 def compute_wilson_score_interval(
@@ -34,7 +33,7 @@ def compute_wilson_score_interval(
         raise ValueError(f"Successes ({successes}) must be between 0 and trials ({trials})")
 
     # Quantile for the two-sided confidence interval
-    z = float(stats.norm.ppf(1.0 - (1.0 - confidence) / 2.0))
+    z = NormalDist().inv_cdf(1.0 - (1.0 - confidence) / 2.0)
     z2 = z * z
     n = float(trials)
     k = float(successes)
@@ -80,33 +79,6 @@ def compute_pass_at_k(n: int, c: int, k: int) -> float:
     return round(max(0.0, min(1.0, pass_at_k)), 4)
 
 
-def compute_mean_and_ci(
-    values: Sequence[float],
-    confidence: float = 0.95,
-) -> tuple[float, float, float]:
-    """Compute arithmetic mean and Student-t confidence interval.
-
-    Returns (mean, ci_lower, ci_upper).
-    """
-    if not values:
-        return 0.0, 0.0, 0.0
-
-    n = len(values)
-    mean_val = float(sum(values) / n)
-
-    if n == 1:
-        return round(mean_val, 4), round(mean_val, 4), round(mean_val, 4)
-
-    variance = sum((x - mean_val) ** 2 for x in values) / (n - 1)
-    std_dev = math.sqrt(variance)
-    sem = std_dev / math.sqrt(n)
-
-    t_crit = float(stats.t.ppf((1.0 + confidence) / 2.0, df=n - 1))
-    margin = t_crit * sem
-
-    return round(mean_val, 4), round(mean_val - margin, 4), round(mean_val + margin, 4)
-
-
 def compute_mcnemar_test(
     contingency_table: tuple[int, int, int, int],
     continuity_correction: bool = True,
@@ -137,7 +109,12 @@ def compute_mcnemar_test(
     numerator = max(0.0, diff - 1.0) ** 2 if continuity_correction else float(diff**2)
 
     chi2 = numerator / discordant
-    p_val = float(1.0 - stats.chi2.cdf(chi2, df=1))
+    if discordant < 25:
+        # The chi-square value is only an approximation, and a poor one for few pairs. Count exactly.
+        tail = sum(math.comb(discordant, i) for i in range(min(b, c) + 1)) / 2**discordant
+        p_val = min(1.0, 2.0 * tail)
+    else:
+        p_val = math.erfc(math.sqrt(chi2 / 2.0))
     alpha = 1.0 - confidence
     is_sig = p_val < alpha
 
@@ -191,18 +168,21 @@ def compare_runs(
     trials_a = run_a.get("trials", [])
     trials_b = run_b.get("trials", [])
 
-    # Map scenario_id -> pass status (True if passed, False otherwise)
-    a_results: dict[str, bool] = {}
-    for t in trials_a:
-        sc_id = t.get("scenario_id") or t.get("scenario_title", "unknown")
-        passed = t.get("verdict") in ("PASS", "READINESS_APPROVED", "PASSED")
-        a_results[sc_id] = passed
+    # Pair the first trial of a scenario with the first one, the second with the second, and so on.
+    # Trials that could not be graded say nothing, so they are left out.
+    def outcomes(trials: list[dict[str, Any]]) -> dict[str, bool]:
+        seen: dict[str, int] = {}
+        results: dict[str, bool] = {}
+        for trial in trials:
+            scenario = str(trial.get("scenario_id", "unknown"))
+            number = seen[scenario] = seen.get(scenario, 0) + 1
+            if trial.get("verdict") in ("PASS", "FAIL", "CRITICAL_FAIL"):
+                results[scenario if number == 1 else f"{scenario} (trial {number})"] = (
+                    trial["verdict"] == "PASS"
+                )
+        return results
 
-    b_results: dict[str, bool] = {}
-    for t in trials_b:
-        sc_id = t.get("scenario_id") or t.get("scenario_title", "unknown")
-        passed = t.get("verdict") in ("PASS", "READINESS_APPROVED", "PASSED")
-        b_results[sc_id] = passed
+    a_results, b_results = outcomes(trials_a), outcomes(trials_b)
 
     common_scenarios = sorted(set(a_results.keys()) & set(b_results.keys()))
 

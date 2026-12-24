@@ -107,8 +107,11 @@ def test_environment_all_tools_coverage() -> None:
     assert pay_res["payment_status"] == "cleared"
 
     # 8. report.get_status
-    rep_res = env.execute_tool("report.get_status", {"report_id": "rep-001"})
+    env.reset(initial_state={"reports": {"report-7": {"status": "completed", "progress": 100}}})
+    rep_res = env.execute_tool("report.get_status", {"report_id": "report-7"})
     assert rep_res["status"] == "completed"
+    rep_err = env.execute_tool("report.get_status", {"report_id": "rep-001"})
+    assert rep_err["error"] == "ReportNotFoundError"
 
     # 9. giftcard.deduct & order.apply_credit
     gc_res = env.execute_tool("giftcard.deduct", {"card_code": "GC-2525", "amount_usd": 10.0})

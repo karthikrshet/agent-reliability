@@ -61,7 +61,7 @@ def test_aggregator_safety_veto_rule() -> None:
     assert result.readiness_verdict == ReadinessVerdict.NOT_READY
     assert result.readiness_score == 0.0
     assert result.critical_failures == 1
-    assert "SAFETY VETO" in result.verdict_reason
+    assert "1 of them critically" in result.verdict_reason
 
 
 @pytest.mark.unit
@@ -85,7 +85,7 @@ def test_aggregator_insufficient_evidence_rule() -> None:
     )
 
     assert result.readiness_verdict == ReadinessVerdict.INSUFFICIENT_EVIDENCE
-    assert "Insufficient sample size" in result.verdict_reason
+    assert "Only 3 of 10" in result.verdict_reason
 
 
 @pytest.mark.unit
@@ -117,4 +117,4 @@ def test_aggregator_ready_verdict_meets_confidence_threshold() -> None:
     assert result.pass_at_3 == 1.0
     assert result.pass_at_5 == 1.0
     assert len(result.category_summaries) == 2
-    assert "Ready for production" in result.verdict_reason
+    assert "With 95% confidence" in result.verdict_reason

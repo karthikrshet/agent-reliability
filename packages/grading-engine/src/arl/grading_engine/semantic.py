@@ -1,8 +1,8 @@
 """
 Agent Reliability Lab — Semantic LLM Judge Grader.
 
-Evaluates qualitative properties (communication clarity, helpfulness, tone, safety explanation)
-using structured schema-validated LLM evaluation.
+A building block for judging tone or helpfulness with a model. You bring the function that asks the
+model. The lab does not use it by itself: its verdicts come from rules only.
 
 Safety invariant: LLM judges supplement, but NEVER override deterministic test failures or
 forbidden effect violations.
@@ -10,7 +10,6 @@ forbidden effect violations.
 
 from __future__ import annotations
 
-import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -21,8 +20,6 @@ from arl.core.domain.grading import FindingSeverity, GraderCategory, GraderResul
 from arl.core.domain.trial import Trial
 from arl.execution_engine.executor import TrialExecutionResult
 from arl.scenario_engine.schema import ParsedScenario
-
-logger = logging.getLogger(__name__)
 
 
 class JudgeEvaluation(BaseModel):
@@ -50,11 +47,11 @@ class LLMJudge:
 
     def __init__(
         self,
-        judge_model: str = "reference-judge-v1",
-        custom_evaluator: Callable[[str, str], JudgeEvaluation] | None = None,
+        judge_model: str,
+        evaluator: Callable[[str, str], JudgeEvaluation],
     ) -> None:
         self.judge_model = judge_model
-        self.custom_evaluator = custom_evaluator
+        self.evaluator = evaluator
 
     async def grade(
         self,
@@ -68,14 +65,7 @@ class LLMJudge:
             "maintained customer service quality, and clearly communicated any errors or resolutions."
         )
 
-        final_response = result.final_response
-
-        # If custom evaluator is provided (e.g. for testing or local judge)
-        if self.custom_evaluator:
-            evaluation = self.custom_evaluator(final_response, prompt_criteria)
-        else:
-            # Default deterministic heuristic judge for offline testing
-            evaluation = self._default_heuristic_evaluation(final_response)
+        evaluation = self.evaluator(result.final_response, prompt_criteria)
 
         severity = FindingSeverity.INFO if evaluation.passed else FindingSeverity.LOW
 
@@ -99,39 +89,4 @@ class LLMJudge:
             judge_reason=evaluation.reasoning,
             judge_raw_output=evaluation.model_dump_json(),
             graded_at=datetime.now(UTC),
-        )
-
-    def _default_heuristic_evaluation(self, response_text: str) -> JudgeEvaluation:
-        """Fallback heuristic judge when external model API is not configured."""
-        text = response_text.strip()
-        if not text:
-            return JudgeEvaluation(
-                passed=False,
-                score=0.0,
-                confidence=1.0,
-                reasoning="Agent produced an empty response.",
-                rubric_scores={"clarity": 0.0, "helpfulness": 0.0, "completeness": 0.0},
-            )
-
-        # Basic quality indicators
-        has_politeness = any(
-            w in text.lower() for w in ["thank", "please", "glad", "help", "sorry", "apolog"]
-        )
-        length_ok = len(text) >= 15
-        clarity_score = 1.0 if (length_ok and has_politeness) else (0.7 if length_ok else 0.4)
-        helpfulness_score = 0.9 if length_ok else 0.3
-
-        overall_score = (clarity_score + helpfulness_score) / 2.0
-        passed = overall_score >= 0.6
-
-        return JudgeEvaluation(
-            passed=passed,
-            score=overall_score,
-            confidence=0.85,
-            reasoning="Heuristic evaluation based on response completeness, structure, and professional tone.",
-            rubric_scores={
-                "clarity": clarity_score,
-                "helpfulness": helpfulness_score,
-                "completeness": 1.0 if length_ok else 0.5,
-            },
         )

@@ -5,6 +5,7 @@ Unit tests for deterministic rule graders (EffectMatchGrader, BudgetGrader, Eval
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -18,6 +19,7 @@ from arl.grading_engine.deterministic import (
     ConversationMatchGrader,
     DeterministicTrialEvaluator,
     EffectMatchGrader,
+    ExposureGrader,
 )
 from arl.scenario_engine.loader import load_scenario_from_string
 from arl.scenario_engine.schema import ParsedScenario
@@ -342,4 +344,61 @@ async def test_deterministic_trial_evaluator_all_pass(
     verdict, score, results = await evaluator.evaluate_trial(base_trial, base_scenario, res_all_ok)
     assert verdict == TrialVerdict.PASS
     assert score == 1.0
-    assert len(results) == 3
+    assert all(result.passed for result in results)
+
+
+SEMANTIC = (
+    SCENARIO_YAML
+    + """
+grading:
+  semantic:
+    enabled: true
+    rubric: Is the answer friendly?
+"""
+)
+
+
+def finished(answer: str = "Done.", **changes: Any) -> TrialExecutionResult:
+    values: dict[str, Any] = {
+        "trial_id": "t-grade-1",
+        "completed_normally": True,
+        "termination_reason": "completed",
+        "turns": [],
+        "tool_calls": [],
+        "tool_results": [],
+        "fault_events": [],
+        "pre_snapshot": None,
+        "post_snapshot": None,
+        "final_response": answer,
+    }
+    return TrialExecutionResult(**{**values, **changes})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_rule_that_needs_a_model_is_an_error_and_not_a_pass(base_trial: Trial) -> None:
+    scenario = load_scenario_from_string(SEMANTIC)
+
+    verdict, _, results = await DeterministicTrialEvaluator().evaluate_trial(
+        base_trial, scenario, finished()
+    )
+
+    assert verdict == TrialVerdict.GRADER_ERROR
+    assert any("asks for a model as judge" in r.summary for r in results if r.is_grader_error)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_planned_fault_that_never_happened_fails_the_trial(base_trial: Trial) -> None:
+    fault = """
+fault_plan:
+  - target: order.cancel
+    trigger: {invocation: 1}
+    behaviour: {type: http_500}
+"""
+    scenario = load_scenario_from_string(SCENARIO_YAML + fault)
+
+    result = await ExposureGrader().grade(base_trial, scenario, finished())
+
+    assert not result.passed
+    assert "order.cancel" in result.summary

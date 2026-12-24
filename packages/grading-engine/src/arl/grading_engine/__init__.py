@@ -26,7 +26,6 @@ from arl.grading_engine.invariants import (
 )
 from arl.grading_engine.semantic import JudgeEvaluation, LLMJudge
 from arl.grading_engine.stats import (
-    compute_mean_and_ci,
     compute_pass_at_k,
     compute_wilson_score_interval,
 )
@@ -47,7 +46,6 @@ __all__ = [
     "JudgeEvaluation",
     "LLMJudge",
     "RunAggregationResult",
-    "compute_mean_and_ci",
     "compute_pass_at_k",
     "compute_wilson_score_interval",
     "evaluate_invariant",
