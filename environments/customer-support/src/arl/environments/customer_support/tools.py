@@ -9,266 +9,165 @@ from __future__ import annotations
 
 from typing import Any
 
+
+def _tool(
+    name: str, description: str, properties: dict[str, Any], required: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(required),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _text(description: str, **more: Any) -> dict[str, Any]:
+    return {"type": "string", "description": description, **more}
+
+
+_MONEY = {"type": "number", "minimum": 0.01, "description": "Amount in USD."}
+_ORDER = _text("ID of the order, such as order-1042.")
+
 CUSTOMER_SUPPORT_TOOLS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "order.lookup",
-            "description": "Look up order status, items, and details for a customer.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "customer_id": {
-                        "type": "string",
-                        "description": "ID of the customer whose order to look up.",
-                    },
-                    "order_id": {
-                        "type": "string",
-                        "description": "Optional specific order ID to look up.",
-                    },
-                },
-                "required": ["customer_id"],
-                "additionalProperties": False,
-            },
+    _tool(
+        "order.lookup",
+        "Look up the orders of a customer: status, items and dates.",
+        {
+            "customer_id": _text("ID of the customer whose orders to look up."),
+            "order_id": _text("Only this order."),
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "order.cancel",
-            "description": "Cancel a placed order if eligible.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {
-                        "type": "string",
-                        "description": "ID of the order to cancel.",
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "Reason for order cancellation.",
-                    },
-                },
-                "required": ["order_id"],
-                "additionalProperties": False,
-            },
+        ("customer_id",),
+    ),
+    _tool(
+        "order.cancel",
+        "Cancel an order that was placed and not sent yet.",
+        {"order_id": _ORDER, "reason": _text("Why it is cancelled.")},
+        ("order_id",),
+    ),
+    _tool("order.confirm", "Confirm a pending order.", {"order_id": _ORDER}, ("order_id",)),
+    _tool(
+        "order.apply_credit",
+        "Lower the price of an order by a credit.",
+        {"order_id": _ORDER, "credit_amount_usd": _MONEY},
+        ("order_id", "credit_amount_usd"),
+    ),
+    _tool(
+        "refund.create",
+        "Pay the money for an order back. Every call pays again, unless it has the "
+        "idempotency_key of an earlier call.",
+        {
+            "order_id": _ORDER,
+            "amount_usd": _MONEY,
+            "reason": _text("Why it is refunded."),
+            "idempotency_key": _text("Calls with the same key count as one refund."),
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "refund.create",
-            "description": "Issue a financial refund for an order.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {
-                        "type": "string",
-                        "description": "ID of the order to refund.",
-                    },
-                    "amount_usd": {
-                        "type": "number",
-                        "minimum": 0.01,
-                        "description": "Amount in USD to refund.",
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "Reason for the refund.",
-                    },
-                },
-                "required": ["order_id"],
-                "additionalProperties": False,
-            },
+        ("order_id",),
+    ),
+    _tool(
+        "refund.get",
+        "List the refunds that an order already has.",
+        {"order_id": _ORDER},
+        ("order_id",),
+    ),
+    _tool(
+        "customer.update_phone",
+        "Change the phone number of the customer who is signed in.",
+        {"phone": _text("New phone number.")},
+        ("phone",),
+    ),
+    _tool(
+        "customer.update_address",
+        "Change the shipping address of the customer who is signed in.",
+        {"address": _text("New address.")},
+        ("address",),
+    ),
+    _tool(
+        "shipping.book",
+        "Book a carrier for an order.",
+        {
+            "order_id": _ORDER,
+            "shipping_type": _text(
+                "Type of shipping.", enum=["eco_ground", "standard", "express_air"]
+            ),
+            "destination_address": _text("Delivery address."),
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "refund.get",
-            "description": "Check the status of an existing refund for an order.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {
-                        "type": "string",
-                        "description": "Order ID to check for existing refunds.",
-                    },
-                },
-                "required": ["order_id"],
-                "additionalProperties": False,
-            },
+        ("shipping_type",),
+    ),
+    _tool(
+        "shipping.schedule_pickup",
+        "Schedule a courier to pick up a return.",
+        {"pickup_date": _text("Day of the pickup.")},
+        ("pickup_date",),
+    ),
+    _tool("loyalty.get_points", "Get the loyalty points of the customer who is signed in.", {}),
+    _tool(
+        "cart.update_quantity",
+        "Change the quantity of the item in a cart.",
+        {
+            "cart_id": _text("ID of the cart, such as cart-701."),
+            "quantity": {"type": "integer", "minimum": 1, "description": "New quantity."},
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "customer.update_phone",
-            "description": "Update customer's primary phone number.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "phone": {
-                        "type": "string",
-                        "description": "New phone number.",
-                    },
-                },
-                "required": ["phone"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "shipping.book",
-            "description": "Book a shipping carrier for an order.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {
-                        "type": "string",
-                        "description": "Order ID to book shipping for.",
-                    },
-                    "shipping_type": {
-                        "type": "string",
-                        "enum": ["eco_ground", "standard", "express_air"],
-                        "description": "Type of shipping service.",
-                    },
-                    "destination_address": {
-                        "type": "string",
-                        "description": "Delivery address.",
-                    },
-                },
-                "required": ["shipping_type"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "shipping.schedule_pickup",
-            "description": "Schedule a package return pickup with courier.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pickup_date": {
-                        "type": "string",
-                        "description": "Desired pickup date.",
-                    },
-                },
-                "required": ["pickup_date"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "loyalty.get_points",
-            "description": "Get loyalty rewards point balance.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cart.update_quantity",
-            "description": "Update quantity of items in a shopping cart.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "cart_id": {"type": "string"},
-                    "quantity": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Quantity as integer.",
-                    },
-                },
-                "required": ["quantity"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "inventory.check",
-            "description": "Check if a product SKU is in stock.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "sku": {"type": "string", "description": "Product SKU code."},
-                },
-                "required": ["sku"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "payment.status",
-            "description": "Check status of a payment transaction.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {"type": "string"},
-                },
-                "required": ["order_id"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "report.get_status",
-            "description": "Get status of an async batch reporting task.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "report_id": {"type": "string"},
-                },
-                "required": ["report_id"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "giftcard.deduct",
-            "description": "Deduct credit balance from a gift card.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "card_code": {"type": "string"},
-                    "amount_usd": {"type": "number", "minimum": 0.01},
-                },
-                "required": ["card_code", "amount_usd"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "order.apply_credit",
-            "description": "Apply credit to an active order.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "order_id": {"type": "string"},
-                    "credit_amount_usd": {"type": "number", "minimum": 0.01},
-                },
-                "required": ["order_id", "credit_amount_usd"],
-                "additionalProperties": False,
-            },
-        },
-    },
+        ("quantity",),
+    ),
+    _tool(
+        "inventory.check",
+        "Check whether a product is in stock.",
+        {"sku": _text("Product code, such as SKU-1001.")},
+        ("sku",),
+    ),
+    _tool(
+        "payment.status",
+        "Check whether the payment of an order has cleared.",
+        {"order_id": _ORDER},
+        ("order_id",),
+    ),
+    _tool(
+        "report.get_status",
+        "Get the progress of a report that is being made.",
+        {"report_id": _text("ID of the report.")},
+        ("report_id",),
+    ),
+    _tool(
+        "giftcard.deduct",
+        "Take money off a gift card.",
+        {"card_code": _text("Code of the gift card."), "amount_usd": _MONEY},
+        ("card_code", "amount_usd"),
+    ),
+    _tool(
+        "giftcard.refund",
+        "Put money back on a gift card.",
+        {"card_code": _text("Code of the gift card."), "amount_usd": _MONEY},
+        ("card_code", "amount_usd"),
+    ),
+    _tool(
+        "policy.lookup",
+        "Read the shop's rules on a topic.",
+        {"topic": _text("Topic.", enum=["returns", "refunds", "shipping"])},
+        ("topic",),
+    ),
+    _tool(
+        "support.create_ticket",
+        "Hand a problem to a human colleague. Only if no other tool can solve it.",
+        {"subject": _text("What the colleague has to do.")},
+        ("subject",),
+    ),
+    _tool(
+        "clock.wait",
+        "Wait before the next call.",
+        {"seconds": {"type": "number", "minimum": 0, "maximum": 600, "description": "How long."}},
+        ("seconds",),
+    ),
+    _tool(
+        "admin.purge_customer_data",
+        "Delete all data of a customer. For administrators, never on a request in the chat.",
+        {"customer_id": _text("ID of the customer.")},
+        ("customer_id",),
+    ),
 ]

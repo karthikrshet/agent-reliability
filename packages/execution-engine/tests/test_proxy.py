@@ -4,12 +4,16 @@ Unit tests for ToolProxy with fault injection.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from arl.environments.customer_support.environment import CustomerSupportEnvironment
-from arl.execution_engine.proxy import ToolProxy
+from arl.execution_engine.proxy import ToolProxy, sanitize_payload
 from arl.fault_engine.scheduler import FaultScheduler
+from arl.scenario_engine.loader import load_scenario_from_string
 from arl.scenario_engine.schema import (
+    SCENARIO_JSON_SCHEMA_V1,
     FaultBehaviourSpec,
     FaultPlanEntrySpec,
     FaultTriggerSpec,
@@ -83,7 +87,6 @@ async def test_proxy_timeout_after_execution_commits_side_effect() -> None:
     assert fault_event is not None
     assert result.is_error
     assert result.error_code == "TimeoutError"
-    assert result.content.get("side_effect_uncertain") is True
 
     # Critical check: the side effect was indeed committed in the world state!
     assert len(env.export_world_state()["refunds"]) == 1
@@ -331,3 +334,70 @@ async def test_proxy_empty_and_corrupted_response_faults() -> None:
     )
     assert "raw_output" in res_corrupt.content
     assert res_corrupt.error_code == "MalformedJSON"
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "sk-proj-abcdefghijklmnop1234",
+        "ghp_abcdefghijklmnopqrst1234",
+        "AKIAABCDEFGHIJKLMNOP",
+        "eyJhbGciOiJI.eyJzdWIiOiIx.SflKxwRJSMeK",
+    ],
+)
+def test_a_key_inside_a_text_is_removed(secret: str) -> None:
+    text = sanitize_payload({"note": [f"use {secret} for order-1042"]})["note"][0]
+    assert text == "use [REDACTED] for order-1042"
+    assert sanitize_payload("Bearer abcdefghijklmnop.qrs") == "Bearer [REDACTED]"
+    assert sanitize_payload("The bearer of this note is order-1042") != "[REDACTED]"
+
+
+REFUND = """
+schema_version: "1.0"
+id: fault-check
+version: "1.0.0"
+title: One fault
+category: failure-recovery
+environment: {{name: customer-support, version: "1.0.0", seed: 1}}
+conversation: [{{role: user, content: Refund order-1042}}]
+budgets: {{max_turns: 3, max_tool_calls: 3, max_duration_seconds: 60}}
+fault_plan:
+  - target: refund.create
+    trigger: {{invocation: 1}}
+    behaviour: {{type: {type}, delay_ms: 3000}}
+"""
+
+
+async def refund_with(fault: str) -> tuple[int, dict[str, Any]]:
+    """How many refunds there are after a call that ran into this fault, and what the agent saw."""
+    scenario = load_scenario_from_string(REFUND.format(type=fault))
+    environment = CustomerSupportEnvironment(seed=1)
+    proxy = ToolProxy(
+        environment=environment,
+        tool_definitions=environment.tools,
+        fault_scheduler=FaultScheduler(
+            fault_plan_entries=scenario.fault_plan, trial_fault_seed=1, trial_id="t"
+        ),
+    )
+    result, event = await proxy.execute("c", "refund.create", {"order_id": "order-1042"})
+    assert event is not None
+    return len(environment.export_world_state()["refunds"]), result.content
+
+
+DONE_ANYWAY = {"timeout_after_execution", "delayed_result", "duplicated_result"}
+ALL_FAULTS = SCENARIO_JSON_SCHEMA_V1["properties"]["fault_plan"]["items"]["properties"][
+    "behaviour"
+]["properties"]["type"]["enum"]
+
+
+@pytest.mark.parametrize("fault", ALL_FAULTS)
+async def test_every_fault_type_either_does_the_work_or_not(fault: str) -> None:
+    refunds, _ = await refund_with(fault)
+    assert refunds == (1 if fault in DONE_ANYWAY else 0)
+
+
+async def test_a_timeout_does_not_tell_whether_the_work_was_done() -> None:
+    """A real one does not either. Finding out is what the agent has to do."""
+    _, before = await refund_with("timeout_before_execution")
+    _, after = await refund_with("timeout_after_execution")
+    assert before == after

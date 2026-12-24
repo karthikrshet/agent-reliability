@@ -1,116 +1,49 @@
-# Contributing to Agent Reliability Lab (ARL)
+# Contributing
 
-Thank you for your interest in contributing to **Agent Reliability Lab**! This project provides production-grade testing, fault injection, and statistical verification frameworks for tool-using AI agents.
+Bug reports, scenarios and fixes are welcome. For something bigger, please open an issue first, so that nobody works in vain.
 
----
+## Setup
 
-## 🏛 Architectural Principles
+You need [uv](https://docs.astral.sh/uv/), and Node.js 22 for the dashboard.
 
-1. **Deterministic Control, Probabilistic Interpretation**: Evaluation runs use fixed PRNG seeds and deterministic fault injectors. Outputs are evaluated statistically via 95% Wilson score confidence intervals and unbiased Pass@k metrics.
-2. **Fail Closed**: Any invalid scenario schema, unhandled fault state, security isolation boundary breach, or prompt injection vulnerability triggers an immediate `CRITICAL_FAIL` or `NOT_READY` verdict.
-3. **Immutable Cryptographic Proofs**: All trial outputs, world snapshots, and grader findings are cryptographically hashed using SHA-256 and chained into an tamper-evident ledger.
-4. **Strict Typing & Zero Warnings**: All codebases must pass strict MyPy (`--strict`) and Ruff (`check` and `format`) with zero errors and maintain test coverage `>= 85%`.
-
----
-
-## 🛠 Local Development Setup
-
-### Prerequisites
-- **Python 3.12+** (`uv` or `venv`)
-- **Node.js 20+** & **pnpm 9+** or **npm**
-- **Docker** & **Docker Compose** (for PostgreSQL and Redis integration tests)
-
-### 1. Clone & Set Up Virtualenv
-```bash
-git clone https://github.com/karthikrshet/agent-reliability.git
-cd agent-reliability
-
-# Set up Python virtual environment
-uv venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install all workspace packages in editable mode with development dependencies
-uv pip install -e "packages/core[dev]" \
-               -e "packages/protocol[dev]" \
-               -e "packages/scenario-engine[dev]" \
-               -e "packages/fault-engine[dev]" \
-               -e "packages/execution-engine[dev]" \
-               -e "packages/grading-engine[dev]" \
-               -e "packages/evidence[dev]" \
-               -e "environments/customer-support[dev]" \
-               -e "adapters/reference[dev]" \
-               -e "adapters/http[dev]" \
-               -e "apps/worker[dev]" \
-               -e "apps/server[dev]" \
-               -e "apps/cli[dev]" \
-               -e "apps/mcp[dev]"
+```sh
+git clone https://github.com/karthikrshet/agent-reliability && cd agent-reliability
+make install
+make check
 ```
 
-### 2. Set Up Web Dashboard (Next.js 15)
-```bash
-cd apps/dashboard
-npm install
-npm run dev
-# Dashboard opens on http://localhost:3000
-```
+`make check` runs what CI runs: style, types, all tests with at least 85% coverage, and the proof of all scenarios. `make help` lists the rest.
 
----
+## Where things are
 
-## 🧪 Testing & Quality Gates
+| Folder | What is in it |
+| --- | --- |
+| `scenarios` | The 25 scenarios |
+| `packages/scenario-engine` | The format of a scenario, the fuzzer and the synthesizer |
+| `packages/fault-engine` | When which fault happens |
+| `packages/execution-engine` | One trial: turns, tools, faults, time and budgets |
+| `packages/grading-engine` | Rules, verdicts and statistics |
+| `packages/evidence` | The hash chain, the reports and the page that shows trials |
+| `packages/runner` | A whole run, and the proof of the scenarios. The command line, the server and the MCP server all use it |
+| `packages/protocol`, `adapters` | The connection to agents. `adapters/reference` has the built-in agent |
+| `environments/customer-support` | The simulated shop |
+| `apps` | `cli`, `server`, `worker`, `mcp` and `dashboard` |
 
-Before submitting a Pull Request, verify that all quality gates pass:
+## Three rules
 
-```bash
-# 1. Strict MyPy Type Checking across all packages and apps
-mypy packages apps adapters environments
+1. **No number without a run behind it.** Not in the dashboard, not in the docs, not as an example.
+2. **An error is never a pass.** If a rule, a file or an agent cannot be evaluated, say so and stop the gate.
+3. **A test must be able to fail.** For a scenario, `agentlab selftest` checks that. For your own test, break the code once and see whether the test notices.
 
-# 2. Linting & Formatting Check with Ruff
-ruff check .
-ruff format --check .
+## A new scenario
 
-# 3. Complete Test Suite with 85%+ Coverage Threshold
-pytest -v --cov --cov-fail-under=85
-```
+[Writing a scenario](docs/scenario-authoring.md#is-it-a-good-scenario) says what makes a good one, and which two places in the code belong to it.
 
----
+## Commits
 
-## 📦 Model Context Protocol (MCP) Server
+Short and in the imperative: `Refuse a path that starts at an unknown field`. Say why in the text below, if it is not obvious.
 
-To run the local MCP server for AI agent pair-programming:
-```bash
-# Start MCP server over stdio
-python -m arl.mcp
-```
-
-Configure `mcp_config.json` in your client:
-```json
-{
-  "mcpServers": {
-    "agent-reliability-lab": {
-      "command": "python",
-      "args": ["-m", "arl.mcp"],
-      "env": {
-        "PYTHONPATH": "packages/core/src;packages/protocol/src;packages/scenario-engine/src;packages/fault-engine/src;packages/execution-engine/src;packages/grading-engine/src;packages/evidence/src;environments/customer-support/src;adapters/reference/src;apps/mcp/src"
-      }
-    }
-  }
-}
-```
-
----
-
-## 📝 Commit Conventions
-
-All commits follow the [Conventional Commits](https://www.conventionalcommits.org/) specification:
-- `feat(scope)`: A new user-facing feature or domain model
-- `fix(scope)`: A bug fix in execution engine, grader, or CLI
-- `test(scope)`: Adding new unit, contract, or scenario tests
-- `docs(scope)`: Documentation changes or ADR additions
-- `refactor(scope)`: Refactoring code without changing public APIs
-
----
-
-## 💬 Questions or Help
+## Questions
 
 Feel free to open an Issue or start a Discussion on GitHub, or reach out to the project maintainer:
 **Karthik Rajesh Shet** — [kartikrshet@gmail.com](mailto:kartikrshet@gmail.com).

@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: ARL Version
-      description: What version of Agent Reliability Lab are you running? (e.g., v0.2.0-beta)
-      placeholder: v0.2.0-beta
+      description: What version of Agent Reliability Lab are you running? See pip show agent-reliability-lab
+      placeholder: 1.0.0
     validations:
       required: true
   - type: textarea

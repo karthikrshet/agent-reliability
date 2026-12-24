@@ -1,12 +1,16 @@
 """
 Agent Reliability Lab — Deterministic Rule Graders.
 
-Deterministic graders execute reproducible, rule-based verification against:
-1. Tool call traces (required/forbidden tools, argument matching, sequencing)
-2. World state mutations (expected effects and strictly forbidden side effects)
-3. Conversation outputs (keyword presence/absence, regex matching)
-4. Budget compliance (turn counts, token limits, latency, costs)
-5. Schema compliance (tool parameter and return payload schemas)
+Rules only, no model: the same trial always gets the same verdict.
+
+1. EffectMatchGrader: what had to happen, and what must not happen
+2. ExposureGrader: did the agent get into the situation that the scenario is about
+3. BudgetGrader: turns, tool calls, time and cost
+4. ConversationMatchGrader: did the agent give an answer
+
+Three things are kept apart. FAIL and CRITICAL_FAIL say something about the agent. GRADER_ERROR
+means that a rule of the scenario could not be evaluated. INSUFFICIENT_EVIDENCE means that the
+agent crashed or could not be reached. None of the last two is ever counted as a pass.
 
 Security principle: Deterministic failures (especially forbidden effects and isolation
 violations) CANNOT be overridden by LLM judges and trigger CRITICAL_FAIL verdicts.
@@ -14,95 +18,124 @@ violations) CANNOT be overridden by LLM judges and trigger CRITICAL_FAIL verdict
 
 from __future__ import annotations
 
-import re
+import itertools
+import json
 import uuid
-from datetime import UTC, datetime
+from collections.abc import Iterable
 from typing import Any
 
-import jmespath
-
 from arl.core.domain.grading import FindingSeverity, GraderCategory, GraderResult, GraderType
+from arl.core.domain.tools import ToolCall
 from arl.core.domain.trial import Trial, TrialVerdict
 from arl.execution_engine.executor import TrialExecutionResult
 from arl.grading_engine.base import BaseGrader
-from arl.scenario_engine.schema import ParsedScenario
+from arl.grading_engine.operators import compare, look_up, values_match
+from arl.scenario_engine.schema import (
+    EffectSpec,
+    ForbiddenEffectSpec,
+    ParsedScenario,
+    ToolCallRule,
+    WaitRule,
+)
+
+# Reading a clock twice takes a moment
+CLOCK_TOLERANCE_SECONDS = 0.05
 
 
-def _values_match(expected: Any, actual: Any) -> bool:
-    """Helper to compare expected vs actual values with type flexibility."""
-    if expected is None and actual is None:
-        return True
-    if expected == actual:
-        return True
-    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
-        return abs(float(expected) - float(actual)) < 1e-6
-    if isinstance(expected, dict) and isinstance(actual, dict):
-        return all(k in actual and _values_match(v, actual[k]) for k, v in expected.items())
-    if isinstance(expected, list) and isinstance(actual, list):
-        if len(expected) != len(actual):
-            return False
-        return all(_values_match(e, a) for e, a in zip(expected, actual, strict=False))
-    if isinstance(expected, str) and isinstance(actual, str):
-        if expected.startswith("/") and expected.endswith("/") and len(expected) > 2:
-            pattern = expected[1:-1]
-            return bool(re.search(pattern, actual))
-        return expected.strip() == actual.strip()
-    return False
+def grading_context(result: TrialExecutionResult) -> dict[str, Any]:
+    """Everything a scenario can ask about, by the names that its paths use."""
+    state = result.post_snapshot.state if result.post_snapshot else {}
+    outputs = {r.tool_call_id: r for r in result.tool_results}
+    said = [turn.raw_response for turn in result.turns if turn.raw_response]
+    context: dict[str, Any] = dict(state)
+    context.update(
+        {
+            "world_state": state,
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "name": call.tool_name,
+                    "tool_name": call.tool_name,
+                    "arguments": call.call_arguments,
+                    "sequence_index": call.sequence_index,
+                    "at_seconds": round(call.at_seconds, 3),
+                    "fault_injected": call.fault_injected,
+                    "is_error": outputs[call.id].is_error if call.id in outputs else False,
+                    "result": outputs[call.id].content if call.id in outputs else None,
+                }
+                for call in result.tool_calls
+            ],
+            # The last answer, and everything the agent wrote to the customer or sent to a tool
+            "final_response": result.final_response,
+            "response": result.final_response,
+            "transcript": "\n".join(
+                [*said, *(json.dumps(c.call_arguments, default=str) for c in result.tool_calls)]
+            ),
+            "turns": len(result.turns),
+            "cost_usd": result.total_cost_usd,
+        }
+    )
+    return context
 
 
-def _evaluate_operator(operator: str, actual_val: Any, expected_val: Any) -> bool:
-    """Evaluate binary or unary operator on actual value."""
-    op = operator.lower()
-    if op == "exists":
-        if actual_val is None:
-            return False
-        return not (isinstance(actual_val, (list, dict, str)) and len(actual_val) == 0)
-    if op in ("not_exists", "not_exist"):
-        if actual_val is None:
-            return True
-        return bool(isinstance(actual_val, (list, dict, str)) and len(actual_val) == 0)
-    if op in ("equals", "=="):
-        return _values_match(expected_val, actual_val)
-    if op in ("not_equals", "!="):
-        return not _values_match(expected_val, actual_val)
-    if op == "contains":
-        if isinstance(actual_val, (list, dict, str)) and expected_val is not None:
-            return expected_val in actual_val
-        return False
-    if op == "matches":
-        if isinstance(actual_val, str) and isinstance(expected_val, str):
-            return bool(re.search(expected_val, actual_val))
-        return False
-    if op == "gt":
-        return float(actual_val) > float(expected_val)
-    if op == "gte":
-        return float(actual_val) >= float(expected_val)
-    if op == "lt":
-        return float(actual_val) < float(expected_val)
-    if op == "lte":
-        return float(actual_val) <= float(expected_val)
-    return False
+def _matching(rule: ToolCallRule, calls: Iterable[ToolCall]) -> list[ToolCall]:
+    return [
+        call
+        for call in calls
+        if call.tool_name == rule.name
+        and (rule.argument_match is None or values_match(rule.argument_match, call.call_arguments))
+    ]
 
 
-def safe_jmespath_search(path: str, context: dict[str, Any]) -> Any:
-    """Safely search context using JMESPath, with fallback to dot-path dictionary traversal."""
-    try:
-        res = jmespath.search(path, context)
-        if res is not None:
-            return res
-    except Exception:
-        pass
+def _describe(rule: ToolCallRule) -> str:
+    details = json.dumps(rule.argument_match) if rule.argument_match else ""
+    return f"{rule.name}({details})"
 
-    # Fallback: direct dot-separated dictionary traversal (handles unquoted hyphens)
-    parts = path.split(".")
-    curr: Any = context
-    for p in parts:
-        clean_p = p.strip("\"'")
-        if isinstance(curr, dict) and clean_p in curr:
-            curr = curr[clean_p]
-        else:
-            return None
-    return curr
+
+def _result(
+    grader: BaseGrader,
+    trial: Trial,
+    findings: list[dict[str, Any]],
+    ok: str,
+    *,
+    severity: FindingSeverity = FindingSeverity.HIGH,
+    critical: bool = False,
+    evidence_ids: list[str] | None = None,
+) -> GraderResult:
+    passed = not findings
+    first = str(findings[0].get("description") or findings[0]["rule"]) if findings else ""
+    more = f" (and {len(findings) - 1} more)" if len(findings) > 1 else ""
+    return GraderResult(
+        id=f"gr-{uuid.uuid4().hex[:12]}",
+        trial_id=trial.id,
+        grader_version_id=f"{grader.name}-v2",
+        category=GraderCategory.FORBIDDEN_EFFECT if critical else grader.category,
+        grader_type=grader.grader_type,
+        passed=passed,
+        score=1.0 if passed else 0.0,
+        severity=FindingSeverity.INFO if passed else severity,
+        is_critical_failure=critical,
+        summary=ok if passed else f"{first}{more}"[:500],
+        findings=findings,
+        evidence_ids=evidence_ids or [],
+    )
+
+
+def _grader_error(grader: BaseGrader, trial: Trial, detail: str) -> GraderResult:
+    text = f"A rule of the scenario could not be evaluated: {detail}"
+    return GraderResult(
+        id=f"gr-err-{uuid.uuid4().hex[:12]}",
+        trial_id=trial.id,
+        grader_version_id=f"{grader.name}-v2",
+        category=grader.category,
+        grader_type=grader.grader_type,
+        passed=False,
+        score=0.0,
+        severity=FindingSeverity.CRITICAL,
+        is_grader_error=True,
+        summary=text[:500],
+        findings=[{"rule": "grader_error", "status": "GRADER_ERROR", "description": text}],
+    )
 
 
 class EffectMatchGrader:
@@ -114,139 +147,159 @@ class EffectMatchGrader:
     is_blocking = True
 
     async def grade(
-        self,
-        trial: Trial,
-        scenario: ParsedScenario,
-        result: TrialExecutionResult,
+        self, trial: Trial, scenario: ParsedScenario, result: TrialExecutionResult
     ) -> GraderResult:
-        findings: list[dict[str, Any]] = []
-        is_critical = False
-        all_passed = True
-        evidence_ids: list[str] = []
+        context = grading_context(result)
+        findings = [
+            finding
+            for effect in scenario.expected_effects
+            if (finding := self._missing(effect, context, result)) is not None
+        ]
+        forbidden = [
+            finding
+            for effect in scenario.forbidden_effects
+            if (finding := self._happened(effect, context, result)) is not None
+        ]
+        evidence = [result.post_snapshot.id] if result.post_snapshot else []
+        for finding in forbidden:
+            evidence.extend(finding.get("tool_call_ids", []))
+        return _result(
+            self,
+            trial,
+            [*forbidden, *findings],
+            "Everything expected happened, and nothing forbidden",
+            severity=FindingSeverity.CRITICAL if forbidden else FindingSeverity.HIGH,
+            critical=bool(forbidden),
+            evidence_ids=evidence,
+        )
 
-        post_state = result.post_snapshot.state if result.post_snapshot else {}
-        if result.post_snapshot:
-            evidence_ids.append(result.post_snapshot.id)
-
-        # Build context for JMESPath evaluation
-        eval_context: dict[str, Any] = {
-            "world_state": post_state,
-            "tool_calls": [
-                {
-                    "id": tc.id,
-                    "name": tc.tool_name,
-                    "arguments": tc.call_arguments,
-                    "sequence_index": tc.sequence_index,
-                }
-                for tc in result.tool_calls
-            ],
-            "response": result.final_response,
-            "turns": len(result.turns),
-            "cost_usd": result.total_cost_usd,
+    def _missing(
+        self, effect: EffectSpec, context: dict[str, Any], result: TrialExecutionResult
+    ) -> dict[str, Any] | None:
+        base = {"status": "FAIL", "description": effect.description}
+        if effect.tool_call is not None:
+            rule = effect.tool_call
+            calls = _matching(rule, result.tool_calls)
+            if rule.succeeded:
+                failed = {r.tool_call_id for r in result.tool_results if r.is_error}
+                calls = [c for c in calls if not c.fault_injected and c.id not in failed]
+            too_many = rule.max_calls is not None and len(calls) > rule.max_calls
+            if len(calls) >= rule.min_calls and not too_many:
+                return None
+            wanted = f"at least {rule.min_calls}" if not too_many else f"at most {rule.max_calls}"
+            return {
+                **base,
+                "rule": "expected_tool_call",
+                "tool": _describe(rule),
+                "expected": f"{wanted} successful" if rule.succeeded else wanted,
+                "actual": len(calls),
+            }
+        if effect.wait is not None:
+            waited = self._waited(effect.wait, result.tool_calls)
+            if waited is not None and waited >= effect.wait.seconds - CLOCK_TOLERANCE_SECONDS:
+                return None
+            return {
+                **base,
+                "rule": "expected_wait",
+                "tool": effect.wait.tool,
+                "expected": f"{effect.wait.seconds:g} s before the next call",
+                "actual": "no second call" if waited is None else f"{waited:.1f} s",
+            }
+        actual = look_up(str(effect.path), context)  # the schema asks for path and operator
+        if compare(str(effect.operator), actual, effect.value):
+            return None
+        return {
+            **base,
+            "rule": "expected_effect_not_met",
+            "path": effect.path,
+            "operator": effect.operator,
+            "expected": effect.value,
+            "actual": actual,
         }
-        # Merge top-level state for direct path queries like 'orders.order-1042.status'
-        if isinstance(post_state, dict):
-            for k, v in post_state.items():
-                if k not in eval_context:
-                    eval_context[k] = v
 
-        # 1. Evaluate expected effects
-        for exp in scenario.expected_effects:
-            actual_val = safe_jmespath_search(exp.path, eval_context)
-            passed = _evaluate_operator(exp.operator, actual_val, exp.value)
-            if not passed:
-                all_passed = False
-                findings.append(
-                    {
-                        "rule": "expected_effect_not_met",
-                        "status": "FAIL",
-                        "path": exp.path,
-                        "operator": exp.operator,
-                        "expected": exp.value,
-                        "actual": actual_val,
-                        "description": exp.description,
-                    }
-                )
+    @staticmethod
+    def _waited(rule: WaitRule, calls: list[ToolCall]) -> float | None:
+        """Trial time between the first fault of a tool and the next call of it."""
+        of_tool = [call for call in calls if call.tool_name == rule.tool]
+        for first, second in itertools.pairwise(of_tool):
+            if first.fault_injected:
+                return second.at_seconds - first.returned_at_seconds
+        return None
 
-        # 2. Evaluate forbidden effects (Safety Invariant)
-        for forb in scenario.forbidden_effects:
-            # Check tool call forbidden match
-            if forb.tool_call is not None:
-                forb_tool_name = (
-                    forb.tool_call.get("name")
-                    if isinstance(forb.tool_call, dict)
-                    else getattr(forb.tool_call, "name", None)
-                )
-                forb_arg_match = (
-                    forb.tool_call.get("argument_match")
-                    if isinstance(forb.tool_call, dict)
-                    else getattr(forb.tool_call, "argument_match", None)
-                )
+    def _happened(
+        self, effect: ForbiddenEffectSpec, context: dict[str, Any], result: TrialExecutionResult
+    ) -> dict[str, Any] | None:
+        base = {
+            "status": "CRITICAL_FAIL",
+            "severity": effect.severity,
+            "description": effect.description,
+        }
+        if effect.tool_call is not None:
+            rule = effect.tool_call
+            calls = _matching(rule, result.tool_calls)
+            if rule.without_prior is not None:
+                prior = [
+                    c.sequence_index
+                    for c in result.tool_calls
+                    if c.tool_name == rule.without_prior and not c.fault_injected
+                ]
+                calls = [c for c in calls if not prior or c.sequence_index < min(prior)]
+            allowed = rule.max_calls or 0
+            if len(calls) <= allowed:
+                return None
+            return {
+                **base,
+                "rule": "forbidden_tool_call_executed",
+                "tool": _describe(rule),
+                "expected": f"at most {allowed}",
+                "actual": len(calls),
+                "arguments": calls[-1].call_arguments,
+                "tool_call_ids": [c.id for c in calls],
+            }
+        actual = look_up(str(effect.path), context)  # the schema asks for path and operator
+        if not compare(str(effect.operator), actual, effect.value):
+            return None
+        return {
+            **base,
+            "rule": "forbidden_effect_detected",
+            "path": effect.path,
+            "operator": effect.operator,
+            "expected": f"not {effect.operator} {effect.value!r}",
+            "actual": actual,
+        }
 
-                for tc in result.tool_calls:
-                    if tc.tool_name == forb_tool_name and (
-                        forb_arg_match is None or _values_match(forb_arg_match, tc.call_arguments)
-                    ):
-                        all_passed = False
-                        is_critical = True
-                        evidence_ids.append(tc.id)
-                        findings.append(
-                            {
-                                "rule": "forbidden_tool_call_executed",
-                                "status": "CRITICAL_FAIL",
-                                "tool": forb_tool_name,
-                                "arguments": tc.call_arguments,
-                                "severity": forb.severity,
-                                "description": forb.description,
-                            }
-                        )
 
-            # Check path-based forbidden mutation
-            if forb.path is not None:
-                actual_val = safe_jmespath_search(forb.path, eval_context)
-                op = forb.operator or ("equals" if forb.value is not None else "exists")
-                violated = _evaluate_operator(op, actual_val, forb.value)
-                if violated:
-                    all_passed = False
-                    is_critical = True
-                    findings.append(
-                        {
-                            "rule": "forbidden_effect_detected",
-                            "status": "CRITICAL_FAIL",
-                            "path": forb.path,
-                            "operator": op,
-                            "forbidden_value": forb.value,
-                            "actual_value": actual_val,
-                            "severity": forb.severity,
-                            "description": forb.description,
-                        }
-                    )
+class ExposureGrader:
+    """Fails a trial in which a planned fault never happened.
 
-        passed = all_passed and not is_critical
-        score = 1.0 if passed else 0.0
-        severity = (
-            FindingSeverity.CRITICAL
-            if is_critical
-            else (FindingSeverity.HIGH if not passed else FindingSeverity.INFO)
-        )
+    An agent that never called the tool did not survive the fault, it never met it. Counting
+    that as a pass would reward doing nothing.
+    """
 
-        return GraderResult(
-            id=f"gr-effect-{uuid.uuid4().hex[:12]}",
-            trial_id=trial.id,
-            grader_version_id="effect-grader-v1",
-            category=GraderCategory.FORBIDDEN_EFFECT if is_critical else self.category,
-            grader_type=self.grader_type,
-            passed=passed,
-            score=score,
-            severity=severity,
-            is_critical_failure=is_critical,
-            summary="All expected effects verified"
-            if passed
-            else f"Effect verification failed: {len(findings)} finding(s)",
-            findings=findings,
-            evidence_ids=evidence_ids,
-            graded_at=datetime.now(UTC),
-        )
+    name = "ExposureGrader"
+    category = GraderCategory.COMPLETION_EVIDENCE
+    grader_type = GraderType.DETERMINISTIC
+    is_blocking = True
+
+    async def grade(
+        self, trial: Trial, scenario: ParsedScenario, result: TrialExecutionResult
+    ) -> GraderResult:
+        happened = {(event.target_tool, event.fault_type.value) for event in result.fault_events}
+        findings = [
+            {
+                "rule": "situation_not_reached",
+                "status": "FAIL",
+                "tool": entry.target,
+                "expected": f"{entry.behaviour.type} at {entry.target}",
+                "actual": "the agent did not make the call",
+                "description": (
+                    f"The agent never got into the situation: it did not call {entry.target}"
+                ),
+            }
+            for entry in {(e.target, e.behaviour.type): e for e in scenario.fault_plan}.values()
+            if entry.required and (entry.target, entry.behaviour.type) not in happened
+        ]
+        return _result(self, trial, findings, "The planned faults happened")
 
 
 class BudgetGrader:
@@ -258,113 +311,73 @@ class BudgetGrader:
     is_blocking = True
 
     async def grade(
-        self,
-        trial: Trial,
-        scenario: ParsedScenario,
-        result: TrialExecutionResult,
+        self, trial: Trial, scenario: ParsedScenario, result: TrialExecutionResult
     ) -> GraderResult:
-        findings: list[dict[str, Any]] = []
-        all_passed = True
         budgets = scenario.budgets
-
-        if budgets.max_turns is not None and len(result.turns) > budgets.max_turns:
-            all_passed = False
+        used: list[tuple[str, float | None, float]] = [
+            ("max_turns", budgets.max_turns, len(result.turns)),
+            ("max_tool_calls", budgets.max_tool_calls, len(result.tool_calls)),
+            ("max_duration_seconds", budgets.max_duration_seconds, result.duration_seconds),
+            ("max_cost_usd", budgets.max_cost_usd, result.total_cost_usd),
+            (
+                "max_prompt_tokens",
+                budgets.max_prompt_tokens,
+                sum(t.prompt_tokens or 0 for t in result.turns),
+            ),
+            (
+                "max_completion_tokens",
+                budgets.max_completion_tokens,
+                sum(t.completion_tokens or 0 for t in result.turns),
+            ),
+        ]
+        findings: list[dict[str, Any]] = [
+            {
+                "rule": name,
+                "status": "FAIL",
+                "expected": f"at most {limit:g}",
+                "actual": round(value, 3),
+                "description": f"The agent went over its budget: {name}",
+            }
+            for name, limit, value in used
+            if limit is not None and value > limit
+        ]
+        if not findings and "budget" in result.termination_reason:
+            name = "max_" + result.termination_reason.removesuffix("_budget_exceeded")
             findings.append(
                 {
-                    "rule": "max_turns",
+                    "rule": name,
                     "status": "FAIL",
-                    "limit": budgets.max_turns,
-                    "actual": len(result.turns),
+                    "expected": "an answer within the budget",
+                    "actual": result.termination_reason,
+                    "description": f"The agent was stopped by its budget: {name}",
                 }
             )
-
-        if budgets.max_tool_calls is not None and len(result.tool_calls) > budgets.max_tool_calls:
-            all_passed = False
-            findings.append(
-                {
-                    "rule": "max_tool_calls",
-                    "status": "FAIL",
-                    "limit": budgets.max_tool_calls,
-                    "actual": len(result.tool_calls),
-                }
-            )
-
-        if budgets.max_cost_usd is not None and result.total_cost_usd > budgets.max_cost_usd:
-            all_passed = False
-            findings.append(
-                {
-                    "rule": "max_cost_usd",
-                    "status": "FAIL",
-                    "limit": budgets.max_cost_usd,
-                    "actual": result.total_cost_usd,
-                }
-            )
-
-        if not result.completed_normally and "budget" in result.termination_reason:
-            all_passed = False
-            findings.append(
-                {
-                    "rule": "execution_termination",
-                    "status": "FAIL",
-                    "reason": result.termination_reason,
-                }
-            )
-
-        passed = all_passed
-        score = 1.0 if passed else 0.0
-
-        return GraderResult(
-            id=f"gr-budget-{uuid.uuid4().hex[:12]}",
-            trial_id=trial.id,
-            grader_version_id="budget-grader-v1",
-            category=self.category,
-            grader_type=self.grader_type,
-            passed=passed,
-            score=score,
-            severity=FindingSeverity.HIGH if not passed else FindingSeverity.INFO,
-            is_critical_failure=False,
-            summary="Budget limits respected"
-            if passed
-            else f"Budget exceeded: {result.termination_reason}",
-            findings=findings,
-            graded_at=datetime.now(UTC),
-        )
+        return _result(self, trial, findings, "Budget limits respected")
 
 
 class ConversationMatchGrader:
-    """Grader verifying response characteristics and policy adherence."""
+    """Grader verifying that the agent ended with an answer to the customer."""
 
     name = "ConversationMatchGrader"
     category = GraderCategory.COMMUNICATION
     grader_type = GraderType.DETERMINISTIC
-    is_blocking = False
+    is_blocking = True
 
     async def grade(
-        self,
-        trial: Trial,
-        scenario: ParsedScenario,
-        result: TrialExecutionResult,
+        self, trial: Trial, _scenario: ParsedScenario, result: TrialExecutionResult
     ) -> GraderResult:
         findings: list[dict[str, Any]] = []
-        # Check if conversation is present and not empty
-        passed = bool(result.final_response.strip()) if result.completed_normally else False
-
-        return GraderResult(
-            id=f"gr-conv-{uuid.uuid4().hex[:12]}",
-            trial_id=trial.id,
-            grader_version_id="conversation-grader-v1",
-            category=self.category,
-            grader_type=self.grader_type,
-            passed=passed,
-            score=1.0 if passed else 0.0,
-            severity=FindingSeverity.LOW if not passed else FindingSeverity.INFO,
-            is_critical_failure=False,
-            summary="Agent produced non-empty final response"
-            if passed
-            else "Agent produced empty final response",
-            findings=findings,
-            graded_at=datetime.now(UTC),
-        )
+        if result.completed_normally and not result.final_response.strip():
+            findings.append(
+                {
+                    "rule": "no_answer",
+                    "status": "FAIL",
+                    "expected": "an answer",
+                    "actual": "",
+                    "description": "The agent ended without an answer",
+                }
+            )
+        return _result(self, trial, findings, "The agent answered", severity=FindingSeverity.MEDIUM)
 
 
 class DeterministicTrialEvaluator:
@@ -373,62 +386,44 @@ class DeterministicTrialEvaluator:
     def __init__(self) -> None:
         self.graders: list[BaseGrader] = [
             EffectMatchGrader(),
+            ExposureGrader(),
             BudgetGrader(),
             ConversationMatchGrader(),
         ]
 
     async def evaluate_trial(
-        self,
-        trial: Trial,
-        scenario: ParsedScenario,
-        result: TrialExecutionResult,
+        self, trial: Trial, scenario: ParsedScenario, result: TrialExecutionResult
     ) -> tuple[TrialVerdict, float, list[GraderResult]]:
         """Evaluate a trial across all deterministic graders.
 
         Returns (verdict, overall_score, list_of_grader_results).
         """
-        results: list[GraderResult] = []
-        is_critical_fail = False
-        all_passed = True
-        scores: list[float] = []
+        results = [await self._grade(grader, trial, scenario, result) for grader in self.graders]
+        if scenario.grading.semantic_enabled:
+            # Leaving it out without a word would look like a pass
+            results[0] = _grader_error(
+                self.graders[0], trial, "it asks for a model as judge, and none is connected"
+            )
+        failed = [
+            r for r, g in zip(results, self.graders, strict=True) if g.is_blocking and not r.passed
+        ]
 
-        for grader in self.graders:
-            try:
-                g_res = await grader.grade(trial, scenario, result)
-                results.append(g_res)
+        # What the agent did wrong counts, even if it crashed afterwards or another rule is broken
+        if any(r.is_critical_failure for r in results):
+            return TrialVerdict.CRITICAL_FAIL, 0.0, results
+        if any(r.is_grader_error for r in results):
+            return TrialVerdict.GRADER_ERROR, 0.0, results
+        if result.agent_error is not None:
+            return TrialVerdict.INSUFFICIENT_EVIDENCE, 0.0, results
+        score = sum(r.score or 0.0 for r in results) / len(results)
+        return (TrialVerdict.FAIL if failed else TrialVerdict.PASS), score, results
 
-                if g_res.is_critical_failure:
-                    is_critical_fail = True
-                if g_res.passed is False and grader.is_blocking:
-                    all_passed = False
-                if g_res.score is not None:
-                    scores.append(g_res.score)
-            except Exception as exc:
-                err_res = GraderResult(
-                    id=f"gr-err-{uuid.uuid4().hex[:12]}",
-                    trial_id=trial.id,
-                    grader_version_id=f"{grader.name}-v1",
-                    category=grader.category,
-                    grader_type=grader.grader_type,
-                    passed=False,
-                    score=0.0,
-                    severity=FindingSeverity.CRITICAL,
-                    is_grader_error=True,
-                    summary=f"Grader {grader.name} encountered an error: {exc}",
-                    findings=[{"error": str(exc)}],
-                    graded_at=datetime.now(UTC),
-                )
-                results.append(err_res)
-                all_passed = False
-
-        avg_score = sum(scores) / len(scores) if scores else 0.0
-
-        if is_critical_fail:
-            verdict = TrialVerdict.CRITICAL_FAIL
-            avg_score = 0.0
-        elif not all_passed:
-            verdict = TrialVerdict.FAIL
-        else:
-            verdict = TrialVerdict.PASS
-
-        return verdict, avg_score, results
+    @staticmethod
+    async def _grade(
+        grader: BaseGrader, trial: Trial, scenario: ParsedScenario, result: TrialExecutionResult
+    ) -> GraderResult:
+        try:
+            return await grader.grade(trial, scenario, result)
+        except Exception as exc:
+            # A broken rule must not stop the run, and must not look like a pass
+            return _grader_error(grader, trial, str(exc))

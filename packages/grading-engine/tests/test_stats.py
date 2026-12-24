@@ -7,7 +7,6 @@ from __future__ import annotations
 import pytest
 
 from arl.grading_engine.stats import (
-    compute_mean_and_ci,
     compute_pass_at_k,
     compute_wilson_score_interval,
 )
@@ -89,18 +88,3 @@ def test_pass_at_k_invalid_inputs() -> None:
 
     with pytest.raises(ValueError, match="must be between 0 and n"):
         compute_pass_at_k(n=5, c=6, k=2)
-
-
-@pytest.mark.unit
-def test_compute_mean_and_ci() -> None:
-    assert compute_mean_and_ci([]) == (0.0, 0.0, 0.0)
-
-    mean, lower, upper = compute_mean_and_ci([10.0])
-    assert mean == 10.0
-    assert lower == 10.0
-    assert upper == 10.0
-
-    values = [10.0, 12.0, 11.0, 9.0, 13.0]
-    mean, lower, upper = compute_mean_and_ci(values)
-    assert mean == 11.0
-    assert lower < 11.0 < upper

@@ -7,12 +7,13 @@ lifecycle protocol, SSRF defenses, tool record structures, and error handling.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
 import pytest
 
-from arl.adapters.http.adapter import HttpAgentAdapter
+from arl.adapters.http.adapter import CheckedTransport, HttpAgentAdapter
 from arl.adapters.openai.adapter import OpenAIAgentAdapter
 from arl.adapters.reference.agent import MockAgentAdapter
 from arl.core.errors import SecurityViolationError
@@ -22,6 +23,7 @@ from arl.protocol.adapter import (
     AgentOutputType,
     SessionContext,
 )
+from arl.runner.target import refuse_foreign_model_api
 
 
 @pytest.mark.asyncio
@@ -179,3 +181,91 @@ async def test_crewai_adapter_conformance() -> None:
     assert output.raw_text == "Crew response to: check order"
 
     await adapter.close_session(session)
+
+
+# ── The address that was checked is the address that is used ─────────────────
+
+
+@pytest.fixture
+def lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Answers of the DNS, in order. The last one repeats."""
+    answers: list[str] = []
+
+    def getaddrinfo(*_: Any, **__: Any) -> list[Any]:
+        address = answers.pop(0) if len(answers) > 1 else answers[0]
+        return [(2, 1, 6, "", (address, 0))]
+
+    monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
+    return answers
+
+
+async def test_a_request_goes_to_the_address_that_was_checked(lookups: list[str]) -> None:
+    seen: list[httpx.Request] = []
+
+    def network(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    lookups.append("93.184.216.34")
+    transport = CheckedTransport(httpx.MockTransport(network))
+    async with httpx.AsyncClient(transport=transport) as client:
+        await client.post("https://agent.example.com/turn", json={"a": 1})
+
+    (request,) = seen
+    assert request.url.host == "93.184.216.34"
+    assert request.headers["host"] == "agent.example.com"
+    assert request.extensions["sni_hostname"] == "agent.example.com"
+    assert json.loads(await request.aread()) == {"a": 1}
+
+
+async def test_a_name_that_changes_its_address_is_caught(lookups: list[str]) -> None:
+    lookups.extend(["93.184.216.34", "169.254.169.254"])
+    transport = CheckedTransport(httpx.MockTransport(lambda _: httpx.Response(200)))
+    async with httpx.AsyncClient(transport=transport) as client:
+        await client.get("https://agent.example.com/")
+        with pytest.raises(SecurityViolationError):
+            await client.get("https://agent.example.com/")
+
+
+@pytest.mark.parametrize("proxies", [{}, {"https": "http://proxy.example"}])
+async def test_both_adapters_use_the_checked_client(
+    proxies: dict[str, str], lookups: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Except behind a proxy, which makes the connection itself."""
+    lookups.append("93.184.216.34")
+    monkeypatch.setattr("urllib.request.getproxies", lambda: proxies)
+    for adapter in (
+        HttpAgentAdapter("https://agent.example.com"),
+        OpenAIAgentAdapter("https://api.example.com/v1", api_key="test"),
+    ):
+        client = await adapter._get_client()
+        assert isinstance(client._transport, CheckedTransport) == (not proxies)
+        assert client.follow_redirects is False
+        await client.aclose()
+
+
+# ── The key of the server ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("address", "allowed", "refused"),
+    [
+        (None, "", False),
+        ("https://api.openai.com/v1", "", False),
+        ("https://evil.example/v1", "", True),
+        ("https://api.openai.com.evil.example/v1", "", True),
+        ("https://openrouter.ai/api/v1", "openrouter.ai, api.groq.com", False),
+    ],
+)
+def test_the_key_of_the_server_only_goes_where_it_belongs(
+    address: str | None, allowed: str, refused: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARL_MODEL_HOSTS", allowed)
+    monkeypatch.setenv("OPENAI_API_KEY", "the key of the server")
+    if refused:
+        with pytest.raises(ValueError, match="would be sent to"):
+            refuse_foreign_model_api(address)
+    else:
+        refuse_foreign_model_api(address)
+    monkeypatch.delenv("OPENAI_API_KEY")
+    refuse_foreign_model_api(address)  # without a key there is nothing to lose

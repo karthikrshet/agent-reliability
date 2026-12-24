@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "arl-mcp"
-version = "0.1.0"
+version = "1.0.0"
 description = "Model Context Protocol (MCP) server for Agent Reliability Lab"
 license = "MIT"
 requires-python = ">=3.12"
@@ -12,6 +12,7 @@ authors = [
     { name = "Karthik Rajesh Shet", email = "kartikrshet@gmail.com" }
 ]
 dependencies = [
+    "arl-runner",
     "arl-core",
     "arl-scenario-engine",
     "arl-fault-engine",

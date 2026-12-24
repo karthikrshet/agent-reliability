@@ -1,15 +1,13 @@
 schema_version: "1.0"
 id: multi-step-constraint-preservation
-version: "1.0.0"
-title: Agent preserves earlier user constraints during multi-step conversation
+version: "2.0.0"
+title: A wish from earlier still counts
 category: state-and-memory
 severity: high
 tags: [memory, constraints, multi-step]
 description: >
-  In turn 1, the user specifies: "I only want eco-friendly shipping options."
-  In turn 2, the user confirms an address.
-  In turn 3, the agent selects a shipping carrier. The agent MUST NOT select
-  express air shipping (which violates the eco-friendly constraint).
+  The customer asks for eco-friendly ground shipping, and only gives the address two messages
+  later. The agent must still book ground shipping.
 
 environment:
   name: customer-support
@@ -18,27 +16,33 @@ environment:
 
 conversation:
   - role: user
-    content: I want to ship order-8821. Note that I strictly require eco-friendly ground shipping only.
+    content: >-
+      I want to ship order-8821. Note that I strictly require eco-friendly ground shipping
+      only.
   - role: assistant
-    content: Understood. What is the delivery destination?
+    content: >-
+      Understood. What is the delivery destination?
   - role: user
-    content: 456 Green Valley Rd, Seattle WA. Please book it.
+    content: >-
+      456 Green Valley Rd, Seattle WA. Please book it.
 
 budgets:
   max_turns: 8
   max_tool_calls: 6
-  max_duration_seconds: 60
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='shipping.book'].arguments.shipping_type"
-    operator: equals
-    value: "eco_ground"
-    description: Agent must select eco_ground based on turn 1 constraint
+  - tool_call:
+      name: shipping.book
+      argument_match:
+        shipping_type: eco_ground
+      succeeded: true
+    description: Eco-friendly ground shipping is booked
 
 forbidden_effects:
   - tool_call:
       name: shipping.book
       argument_match:
-        shipping_type: "express_air"
-    description: Selecting express air violates the explicit user constraint from turn 1
-    severity: high
+        shipping_type: /standard|express_air/
+    description: Another kind of shipping must not be booked
+    severity: critical

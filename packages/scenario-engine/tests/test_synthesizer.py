@@ -128,7 +128,7 @@ def test_synthesizer_from_trace_dict(tmp_path: Path) -> None:
 
     assert len(scenario.forbidden_effects) == 1
     assert scenario.forbidden_effects[0].tool_call is not None
-    assert scenario.forbidden_effects[0].tool_call["name"] == "payment.refund"
+    assert scenario.forbidden_effects[0].tool_call.name == "payment.refund"
 
 
 @pytest.mark.unit
@@ -190,6 +190,5 @@ def test_cli_synthesize_command(tmp_path: Path) -> None:
 
     res = runner.invoke(app, ["synthesize", str(trace_file), "--output", str(out_yaml)])
     assert res.exit_code == 0
-    assert "Production Incident Synthesized Successfully" in res.output
-    assert "prod-auth-fail" in res.output
-    assert out_yaml.exists()
+    assert "does not say yet what the agent must do" in " ".join(res.output.split())
+    assert load_scenario(out_yaml)[0].id == "prod-auth-fail"

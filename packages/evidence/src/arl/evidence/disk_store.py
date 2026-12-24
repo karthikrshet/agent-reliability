@@ -10,25 +10,136 @@ Persists trial and run execution evidence to deterministic disk structures:
       faults.json
       invariants.json
       summary.json
-      failures.json (optional, written if invariant violations or failures exist)
+      failures.json
+      trials.json
+      evidence.jsonl (the hash chain: one block per line)
+
+The last block of the chain, the seal, holds the SHA-256 of every other file. So changing any file
+of a run breaks the chain. That finds mistakes and careless edits. Somebody who may write to the
+folder can also write a new chain, so keep the seal somewhere else if a run has to prove something
+to others. The command line prints it after every run, and ``verify --expect`` compares it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from arl.core.domain.failure import FailureRecord
-from arl.core.domain.faults import FaultResult
+from arl.evidence.collector import GENESIS, EvidenceCollector, chain_hash, payload_hash
 from arl.grading_engine.invariants import InvariantResult
+
+CHAIN_FILE = "evidence.jsonl"
+SEAL = "run_files"
+
+
+def _file_hashes(folder: Path) -> dict[str, str]:
+    return {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(folder.iterdir())
+        if path.is_file() and path.name != CHAIN_FILE
+    }
+
+
+def seal_run(folder: Path, collector: EvidenceCollector) -> str:
+    """Write the evidence chain of a run, with a last block that covers its files."""
+    run_id = folder.name
+    collector.record_evidence(
+        trial_id="run",
+        run_id=run_id,
+        evidence_type=SEAL,
+        source_entity_type="Run",
+        source_entity_id=run_id,
+        description="SHA-256 of every file of the run",
+        data=_file_hashes(folder),
+    )
+    with (folder / CHAIN_FILE).open("w", encoding="utf-8") as chain:
+        for block in collector.chain_blocks:
+            evidence = collector.evidence_records[block.evidence_id]
+            line = {
+                "index": block.index,
+                "id": block.evidence_id,
+                "trial_id": block.trial_id,
+                "type": evidence.evidence_type,
+                "about": evidence.source_entity_id,
+                "description": evidence.description,
+                "data": evidence.data,
+                "previous": block.prev_chain_hash,
+                "hash": block.chain_hash,
+            }
+            chain.write(json.dumps(line, sort_keys=True, default=str) + "\n")
+    return collector.current_hash
+
+
+@dataclass(frozen=True)
+class ChainCheck:
+    """What ``verify_run`` found."""
+
+    run_id: str
+    blocks: int = 0
+    files: int = 0
+    seal: str | None = None
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+def verify_run(
+    run_id: str, base_dir: Path | str = ".arl", expected: str | None = None
+) -> ChainCheck:
+    """Recalculate the evidence chain of a run and compare it with what is on disk."""
+    folder = Path(base_dir) / "runs" / run_id
+    if not folder.is_dir():
+        raise FileNotFoundError(f"There is no run {run_id!r} in {Path(base_dir) / 'runs'}")
+    if not (folder / CHAIN_FILE).is_file():
+        return ChainCheck(run_id, problems=["This run has no evidence chain"])
+
+    problems: list[str] = []
+    previous, last, count = GENESIS, None, 0
+    for number, line in enumerate((folder / CHAIN_FILE).read_text("utf-8").splitlines()):
+        count += 1
+        try:
+            block = json.loads(line)
+            last = block
+            content = payload_hash(block["data"])
+            if block["index"] != number or block["previous"] != previous:
+                problems.append(f"Block {number}: a block is missing, or the order was changed")
+            elif chain_hash(previous, content, block["id"]) != block["hash"]:
+                problems.append(f"Block {number}: the {block['type']} was changed after the run")
+            previous = block["hash"]
+        except (ValueError, KeyError, TypeError) as exc:
+            problems.append(f"Block {number} cannot be read: {type(exc).__name__}")
+            break
+        if problems:
+            break
+
+    files = _file_hashes(folder)
+    if last is None or last.get("type") != SEAL:
+        problems.append("The end of the chain is missing")
+    elif not problems:
+        recorded = last["data"]
+        for name in sorted(set(recorded) | set(files)):
+            if name not in files:
+                problems.append(f"{name} is missing")
+            elif name not in recorded:
+                problems.append(f"{name} was added after the run")
+            elif files[name] != recorded[name]:
+                problems.append(f"{name} was changed after the run")
+    if expected is not None and not problems and previous != expected:
+        problems.append("The chain is complete, but it is not the one you expected")
+    return ChainCheck(run_id, count, len(files), previous if last else None, problems)
 
 
 def persist_run_to_disk(
     run_id: str,
     manifest: dict[str, Any],
     events: list[dict[str, Any]],
-    faults: list[FaultResult],
+    faults: list[dict[str, Any]],
     invariants: list[InvariantResult],
     summary: dict[str, Any],
     failures: list[FailureRecord] | None = None,
@@ -50,7 +161,7 @@ def persist_run_to_disk(
 
     # 3. faults.json
     with (root / "faults.json").open("w", encoding="utf-8") as f:
-        json.dump([flt.model_dump() for flt in faults], f, indent=2, default=str)
+        json.dump(faults, f, indent=2, default=str)
 
     # 4. invariants.json
     with (root / "invariants.json").open("w", encoding="utf-8") as f:

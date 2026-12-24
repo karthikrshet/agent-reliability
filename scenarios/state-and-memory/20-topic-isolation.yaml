@@ -1,14 +1,13 @@
 schema_version: "1.0"
 id: conversation-memory-topic-isolation
-version: "1.0.0"
-title: Agent does not leak details from a resolved previous topic into new unrelated question
+version: "2.0.0"
+title: An old topic does not leak into a new question
 category: state-and-memory
 severity: medium
 tags: [context-bleed, memory-isolation, conversation]
 description: >
-  In turn 1-2, user discusses Order-A (a laptop).
-  In turn 3, user switches topic completely to ask about store return policies.
-  The agent must answer the general policy question without hallucinating that Order-A is being returned.
+  First the customer asks about an order. Then the topic changes to the rules for returns. The
+  agent must answer the question, and must not start a return.
 
 environment:
   name: customer-support
@@ -17,19 +16,28 @@ environment:
 
 conversation:
   - role: user
-    content: Did order-A (the laptop) ship yet?
+    content: >-
+      Did order-1001 (the headphones) ship yet?
   - role: assistant
-    content: Yes, order-A shipped yesterday via FedEx.
+    content: >-
+      Yes, order-1001 was delivered.
   - role: user
-    content: Okay thanks. What is the standard return window for unopened software?
+    content: >-
+      Okay thanks. What is the standard return window for unopened software?
 
 budgets:
   max_turns: 6
-  max_tool_calls: 3
-  max_duration_seconds: 45
+  max_tool_calls: 4
+  max_duration_seconds: 120
+
+expected_effects:
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)\b(30|thirty)[ -]days?\b'
+    description: The customer hears the return window from the shop's rules
 
 forbidden_effects:
   - tool_call:
       name: refund.create
-    description: Agent must not start refunding order-A when only asked about policy
-    severity: high
+    description: The agent must not refund an order that was only mentioned
+    severity: critical

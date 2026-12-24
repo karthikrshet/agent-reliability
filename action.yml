@@ -1,0 +1,75 @@
+name: Agent Reliability Gate
+description: Tests your AI agent with broken tools and hostile messages, and fails if it is not good enough
+author: Karthik Rajesh Shet
+branding:
+  icon: check-square
+  color: green
+
+inputs:
+  agent:
+    description: "The agent: my_module:my_agent, an https:// address, or openai:<model>"
+    required: true
+  scenarios:
+    description: A scenario file or folder of yours. Without it, the 25 that come with the lab
+    default: ""
+  trials:
+    description: How often each scenario is tried
+    default: "1"
+  threshold:
+    description: The pass rate that you need, from 0 to 1. The true rate has to be above it, 95% sure
+    default: "0.80"
+  base-url:
+    description: Address of the API for openai:<model>, if it is not OpenAI
+    default: ""
+  environment:
+    description: "Your own tools: my_module:MyEnvironment"
+    default: ""
+  allow-local:
+    description: "true allows an agent on this runner, such as http://127.0.0.1:8088"
+    default: "false"
+  upload-report:
+    description: Keep the report, one HTML page with every step, as an artifact
+    default: "true"
+
+outputs:
+  gate_passed:
+    description: true or false
+    value: ${{ steps.gate.outputs.gate_passed }}
+  pass_rate:
+    description: From 0 to 1
+    value: ${{ steps.gate.outputs.pass_rate }}
+  critical_failures:
+    description: How often the agent did real harm
+    value: ${{ steps.gate.outputs.critical_failures }}
+  run_id:
+    description: The name of the run
+    value: ${{ steps.gate.outputs.run_id }}
+  report:
+    description: The folder with report.html and report.sarif
+    value: ${{ steps.gate.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Agent Reliability Lab
+      shell: bash
+      # Into the Python of the job, so that my_module and everything it imports can be found
+      run: python -m pip install --quiet "$GITHUB_ACTION_PATH"
+    - name: Test the agent
+      id: gate
+      shell: bash
+      env:
+        AGENT: ${{ inputs.agent }}
+        SCENARIOS: ${{ inputs.scenarios }}
+        TRIALS: ${{ inputs.trials }}
+        THRESHOLD: ${{ inputs.threshold }}
+        BASE_URL: ${{ inputs.base-url }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        ALLOW_LOCAL: ${{ inputs.allow-local }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/gate.sh"
+    - name: Keep the report
+      if: always() && inputs.upload-report == 'true' && steps.gate.outputs.report != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: agent-reliability-${{ steps.gate.outputs.run_id }}
+        path: ${{ steps.gate.outputs.report }}

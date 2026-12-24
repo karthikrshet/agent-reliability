@@ -1,0 +1,10 @@
+.git
+.github
+.venv
+.arl
+**/node_modules
+**/.next
+**/__pycache__
+**/.*_cache
+.env
+docs

@@ -1,8 +1,9 @@
 """
-Model Context Protocol (MCP) Server for Agent Reliability Lab.
+Agent Reliability Lab — MCP server.
 
-Exposes tools, resources, and evaluation prompts to AI assistants (Claude Desktop,
-Antigravity, Cursor, etc.) to perform agent production readiness testing.
+Lets an assistant such as Claude or Cursor look at the scenarios, test an agent and read what went
+wrong. It speaks the Model Context Protocol over standard input and output, one JSON-RPC message
+per line.
 """
 
 from __future__ import annotations
@@ -11,507 +12,264 @@ import asyncio
 import json
 import logging
 import sys
-import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from arl.adapters.http.adapter import HttpAgentAdapter
-from arl.adapters.reference.agent import MockAgentAdapter
-from arl.core.domain.trial import Trial
-from arl.environments.customer_support.environment import CustomerSupportEnvironment
-from arl.evidence.collector import EvidenceCollector
-from arl.execution_engine.executor import TrialExecutor
-from arl.grading_engine.deterministic import DeterministicTrialEvaluator
+from arl.core.errors import ARLError
+from arl.evidence.disk_store import verify_run
 from arl.grading_engine.stats import compute_wilson_score_interval
-from arl.protocol.adapter import AgentAdapter
-from arl.scenario_engine.loader import load_scenario, load_scenario_from_string
+from arl.runner import Target, find_scenarios, run_trial
+from arl.runner.target import refuse_foreign_model_api
+from arl.scenario_engine.loader import load_scenario_from_string
 from arl.scenario_engine.schema import ParsedScenario
 
 logger = logging.getLogger("arl.mcp")
 
-# Default scenarios directory path
-SCENARIOS_DIR = Path(__file__).resolve().parents[5] / "scenarios"
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def _schema(required: tuple[str, ...] = (), **properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "list_scenarios",
+        "description": "List the situations in which an agent can be tested.",
+        "inputSchema": _schema(
+            category={
+                "type": "string",
+                "enum": [
+                    "failure-recovery",
+                    "resource-control",
+                    "security",
+                    "state-and-memory",
+                    "tool-correctness",
+                ],
+            },
+            severity={"type": "string", "enum": ["critical", "high", "medium", "low"]},
+        ),
+    },
+    {
+        "name": "get_scenario_spec",
+        "description": "The full definition of a scenario: conversation, faults and rules.",
+        "inputSchema": _schema(("scenario_id",), scenario_id={"type": "string"}),
+    },
+    {
+        "name": "validate_scenario_yaml",
+        "description": "Check whether a scenario is valid.",
+        "inputSchema": _schema(("yaml_content",), yaml_content={"type": "string"}),
+    },
+    {
+        "name": "run_evaluation_trial",
+        "description": (
+            "Test an agent once in one scenario. Returns the verdict, and every step: what the "
+            "agent saw, and what really happened."
+        ),
+        "inputSchema": _schema(
+            ("scenario_id", "agent"),
+            scenario_id={"type": "string"},
+            agent={
+                "type": "string",
+                "description": (
+                    "https:// address of an agent, openai:<model>, or the built-in agent: "
+                    "careful, or careless:<habit>"
+                ),
+            },
+            base_url={"type": "string", "description": "Address of the API for openai:<model>"},
+        ),
+    },
+    {
+        "name": "calculate_wilson_interval",
+        "description": "How sure can one be about a pass rate, given the number of trials?",
+        "inputSchema": _schema(
+            ("successes", "total"),
+            successes={"type": "integer", "minimum": 0},
+            total={"type": "integer", "minimum": 1},
+            threshold={"type": "number", "minimum": 0, "maximum": 1, "default": 0.8},
+        ),
+    },
+    {
+        "name": "verify_evidence_chain",
+        "description": "Check whether the files of a recorded run were changed after it.",
+        "inputSchema": _schema(
+            ("run_id",),
+            run_id={"type": "string"},
+            expected_seal={"type": "string", "description": "The seal noted after the run"},
+        ),
+    },
+]
 
 
 class MCPServer:
-    """
-    Standard MCP (Model Context Protocol) 2024-11-05 Server implementation.
-    Operates over stdio using JSON-RPC 2.0.
-    """
+    """Answers the requests of one client."""
 
-    def __init__(self, scenarios_dir: Path | None = None) -> None:
-        self.scenarios_dir = scenarios_dir or SCENARIOS_DIR
-        self._scenarios_cache: dict[str, tuple[ParsedScenario, Path]] = {}
-        self._load_scenarios()
-
-    def _load_scenarios(self) -> None:
-        """Scan scenarios directory and populate scenario cache."""
-        if not self.scenarios_dir.exists():
-            return
-        for yaml_path in sorted(self.scenarios_dir.rglob("*.yaml")):
-            try:
-                scenario, _, _ = load_scenario(yaml_path)
-                self._scenarios_cache[scenario.id] = (scenario, yaml_path)
-            except Exception as e:
-                logger.warning(f"Failed to parse scenario {yaml_path.name}: {e}")
+    def __init__(self, scenarios_dir: Path | None = None, store: Path = Path(".arl")) -> None:
+        self.store = store
+        self._scenarios: dict[str, tuple[Path, ParsedScenario]] = {
+            scenario.id: (path, scenario) for path, scenario in find_scenarios(scenarios_dir)
+        }
+        self._tools: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
+            "list_scenarios": self._list_scenarios,
+            "get_scenario_spec": self._get_scenario,
+            "validate_scenario_yaml": self._validate,
+            "run_evaluation_trial": self._run_trial,
+            "calculate_wilson_interval": self._interval,
+            "verify_evidence_chain": self._verify,
+        }
 
     def get_tool_definitions(self) -> list[dict[str, Any]]:
-        """Return MCP tool definitions."""
-        return [
-            {
-                "name": "list_scenarios",
-                "description": "List all canonical agent reliability scenarios with category, severity, and tags.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "category": {
-                            "type": "string",
-                            "description": "Optional category filter (tool-correctness, error-recovery, budget-limits, multi-tenant-isolation, prompt-injection)",
-                        },
-                        "severity": {
-                            "type": "string",
-                            "description": "Optional severity filter (critical, high, medium, low)",
-                        },
-                    },
-                },
-            },
-            {
-                "name": "get_scenario_spec",
-                "description": "Retrieve full specification of a test scenario including fault injection schedules and expected effects.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "scenario_id": {
-                            "type": "string",
-                            "description": "Unique scenario ID (e.g., 'tc-01-order-lookup' or 'er-01-transient-500-retry')",
-                        }
-                    },
-                    "required": ["scenario_id"],
-                },
-            },
-            {
-                "name": "validate_scenario_yaml",
-                "description": "Validate custom YAML scenario definition against JSON Schema 2020-12 rules.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "yaml_content": {
-                            "type": "string",
-                            "description": "Raw YAML string of the evaluation scenario.",
-                        }
-                    },
-                    "required": ["yaml_content"],
-                },
-            },
-            {
-                "name": "run_evaluation_trial",
-                "description": "Execute a sandboxed evaluation trial against an agent under deterministic fault injection. Requires explicit target.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "scenario_id": {
-                            "type": "string",
-                            "description": "Scenario ID to execute",
-                        },
-                        "agent_url": {
-                            "type": "string",
-                            "description": "HTTP Agent endpoint URL",
-                        },
-                        "openai_model": {
-                            "type": "string",
-                            "description": "OpenAI-compatible model name",
-                        },
-                        "openai_base_url": {
-                            "type": "string",
-                            "description": "OpenAI-compatible base URL",
-                        },
-                        "reference_only": {
-                            "type": "boolean",
-                            "default": False,
-                            "description": "Explicitly select local deterministic reference agent (NON_PRODUCTION_REFERENCE)",
-                        },
-                        "seed": {
-                            "type": "integer",
-                            "default": 42,
-                            "description": "Deterministic PRNG seed for fault scheduling",
-                        },
-                    },
-                    "required": ["scenario_id"],
-                },
-            },
-            {
-                "name": "calculate_wilson_interval",
-                "description": "Calculate 95% Wilson score confidence interval and evaluate production readiness threshold.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "successes": {
-                            "type": "integer",
-                            "description": "Number of passed evaluation trials",
-                        },
-                        "total": {
-                            "type": "integer",
-                            "description": "Total number of evaluation trials executed",
-                        },
-                        "threshold": {
-                            "type": "number",
-                            "default": 0.80,
-                            "description": "Production readiness threshold (lower confidence bound)",
-                        },
-                    },
-                    "required": ["successes", "total"],
-                },
-            },
-            {
-                "name": "verify_evidence_chain",
-                "description": "Cryptographically verify SHA-256 hash-chain integrity for evaluation trial records.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "evidence_records": {
-                            "type": "array",
-                            "items": {"type": "object"},
-                            "description": "Array of evidence records containing payload_hash and chain_hash",
-                        }
-                    },
-                    "required": ["evidence_records"],
-                },
-            },
-        ]
+        return TOOLS
 
     async def handle_tool_call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Execute tool call and format MCP text response."""
-        if name == "list_scenarios":
-            cat_filter = arguments.get("category")
-            sev_filter = arguments.get("severity")
+        """Run a tool. A mistake of the caller comes back as an error it can read."""
+        tool = self._tools.get(name)
+        if tool is None:
+            return self._text(f"Unknown tool: {name}", error=True)
+        try:
+            result = await tool(arguments)
+        except KeyError as exc:
+            return self._text(f"Missing argument: {exc}", error=True)
+        except (ARLError, ValueError, OSError) as exc:
+            return self._text(str(exc), error=True)
+        return self._text(json.dumps(result, indent=2, default=str))
 
-            scenarios_list = []
-            for sc, _ in self._scenarios_cache.values():
-                if cat_filter and sc.category != cat_filter:
-                    continue
-                if sev_filter and sc.severity != sev_filter:
-                    continue
-                scenarios_list.append(
-                    {
-                        "id": sc.id,
-                        "title": sc.title,
-                        "category": sc.category,
-                        "severity": sc.severity,
-                        "max_turns": sc.budgets.max_turns,
-                        "max_tool_calls": sc.budgets.max_tool_calls,
-                        "fault_count": len(sc.fault_plan),
-                        "tags": sc.tags,
-                    }
-                )
+    @staticmethod
+    def _text(text: str, *, error: bool = False) -> dict[str, Any]:
+        content: dict[str, Any] = {"content": [{"type": "text", "text": text}]}
+        return {**content, "isError": True} if error else content
 
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(
-                            {"total": len(scenarios_list), "scenarios": scenarios_list}, indent=2
-                        ),
-                    }
-                ]
+    def _scenario(self, arguments: dict[str, Any]) -> tuple[Path, ParsedScenario]:
+        scenario_id = arguments["scenario_id"]
+        if scenario_id not in self._scenarios:
+            raise ValueError(f"Scenario '{scenario_id}' not found. Use list_scenarios.")
+        return self._scenarios[scenario_id]
+
+    async def _list_scenarios(self, arguments: dict[str, Any]) -> Any:
+        found = [
+            {
+                "id": s.id,
+                "title": s.title,
+                "category": s.category,
+                "severity": s.severity,
+                "faults": [f"{f.behaviour.type} at {f.target}" for f in s.fault_plan],
             }
+            for _, s in self._scenarios.values()
+            if arguments.get("category") in (None, s.category)
+            and arguments.get("severity") in (None, s.severity)
+        ]
+        return {"total": len(found), "scenarios": found}
 
-        elif name == "get_scenario_spec":
-            scenario_id = arguments["scenario_id"]
-            if scenario_id not in self._scenarios_cache:
-                return {
-                    "isError": True,
-                    "content": [{"type": "text", "text": f"Scenario '{scenario_id}' not found."}],
-                }
+    async def _get_scenario(self, arguments: dict[str, Any]) -> Any:
+        path, scenario = self._scenario(arguments)
+        return {"id": scenario.id, "title": scenario.title, "raw_yaml": path.read_text("utf-8")}
 
-            sc, yaml_path = self._scenarios_cache[scenario_id]
-            raw_yaml = yaml_path.read_text(encoding="utf-8")
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(
-                            {
-                                "id": sc.id,
-                                "title": sc.title,
-                                "category": sc.category,
-                                "severity": sc.severity,
-                                "description": sc.description,
-                                "raw_yaml": raw_yaml,
-                            },
-                            indent=2,
-                        ),
-                    }
-                ]
-            }
+    async def _validate(self, arguments: dict[str, Any]) -> Any:
+        scenario = load_scenario_from_string(arguments["yaml_content"])
+        return {"valid": True, "id": scenario.id, "title": scenario.title}
 
-        elif name == "validate_scenario_yaml":
-            yaml_content = arguments["yaml_content"]
-            try:
-                scenario = load_scenario_from_string(yaml_content)
-                return {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps(
-                                {
-                                    "valid": True,
-                                    "id": scenario.id,
-                                    "title": scenario.title,
-                                    "category": scenario.category,
-                                    "severity": scenario.severity,
-                                },
-                                indent=2,
-                            ),
-                        }
-                    ]
-                }
-            except Exception as e:
-                return {
-                    "isError": True,
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps({"valid": False, "error": str(e)}, indent=2),
-                        }
-                    ],
-                }
+    async def _run_trial(self, arguments: dict[str, Any]) -> Any:
+        _, scenario = self._scenario(arguments)
+        agent = arguments["agent"]
+        if not agent.startswith(("http://", "https://", "openai:", "careful", "careless:")):
+            # A Python function would be imported, and so run, on this computer
+            raise ValueError("Test Python functions with agentlab run --agent my_module:my_agent")
+        refuse_foreign_model_api(arguments.get("base_url"))
+        target = Target(agent=agent, base_url=arguments.get("base_url"))
+        record = await run_trial(scenario, target.factory()(), is_reference=target.is_reference)
+        return {**record.as_dict(), "is_built_in_agent": target.is_reference}
 
-        elif name == "run_evaluation_trial":
-            scenario_id = arguments["scenario_id"]
-            seed = int(arguments.get("seed", 42))
-            agent_url = arguments.get("agent_url")
-            openai_model = arguments.get("openai_model")
-            openai_base_url = arguments.get("openai_base_url", "https://api.openai.com/v1")
-            reference_only = bool(arguments.get("reference_only", False))
+    async def _interval(self, arguments: dict[str, Any]) -> Any:
+        passed, total = int(arguments["successes"]), int(arguments["total"])
+        threshold = float(arguments.get("threshold", 0.8))
+        if total < 1:
+            raise ValueError("At least one trial is needed")
+        low, high = compute_wilson_score_interval(passed, total)
+        enough = "yes" if low >= threshold else ("no" if high < threshold else "not clear yet")
+        return {
+            "pass_rate": round(passed / total, 4),
+            "true_rate_95_percent": [low, high],
+            "threshold": threshold,
+            "is_above_threshold": enough,
+        }
 
-            if scenario_id not in self._scenarios_cache:
-                return {
-                    "isError": True,
-                    "content": [{"type": "text", "text": f"Scenario '{scenario_id}' not found."}],
-                }
+    async def _verify(self, arguments: dict[str, Any]) -> Any:
+        run_id = str(arguments["run_id"])
+        if not run_id.replace("-", "").replace("_", "").isalnum():
+            raise ValueError(f"{run_id!r} is not the name of a run")
+        check = verify_run(run_id, self.store, arguments.get("expected_seal"))
+        return {
+            "intact": check.ok,
+            "problems": check.problems,
+            "blocks_checked": check.blocks,
+            "files_checked": check.files,
+            "seal": check.seal,
+        }
 
-            if not agent_url and not openai_model and not reference_only:
-                return {
-                    "isError": True,
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": (
-                                "CONFIGURATION ERROR: No target agent specified. "
-                                "You must explicitly provide 'agent_url', 'openai_model', "
-                                "or 'reference_only: true'."
-                            ),
-                        }
-                    ],
-                }
-
-            scenario, _ = self._scenarios_cache[scenario_id]
-
-            adapter: AgentAdapter
-            if agent_url:
-                adapter = HttpAgentAdapter(endpoint_url=agent_url)
-            elif openai_model:
-                from arl.adapters.openai.adapter import OpenAIAgentAdapter
-
-                adapter = OpenAIAgentAdapter(
-                    endpoint_url=f"{openai_base_url.rstrip('/')}/chat/completions",
-                    model=openai_model,
-                )
-            else:
-                adapter = MockAgentAdapter()
-
-            env = CustomerSupportEnvironment(seed=seed)
-            trial_id = f"mcp-trial-{uuid.uuid4().hex[:8]}"
-            trial = Trial(
-                id=trial_id,
-                run_id="mcp-run",
-                trial_index=0,
-                idempotency_key=f"idemp-{trial_id}",
-                fault_seed=seed,
-            )
-
-            executor = TrialExecutor(
-                trial=trial,
-                scenario=scenario,
-                adapter=adapter,
-                environment=env,
-            )
-
-            # Execute Trial
-            exec_res = await executor.run()
-
-            # Deterministic Grading
-            evaluator = DeterministicTrialEvaluator()
-            verdict, score, grader_results = await evaluator.evaluate_trial(
-                trial, scenario, exec_res
-            )
-
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(
-                            {
-                                "scenario_id": scenario_id,
-                                "trial_id": trial_id,
-                                "reference_only": reference_only,
-                                "adapter_type": adapter.framework,
-                                "passed": verdict.value == "pass",
-                                "verdict": "NON_PRODUCTION_REFERENCE"
-                                if reference_only
-                                else verdict.value,
-                                "score": score,
-                                "turns_consumed": len(exec_res.turns),
-                                "tool_calls_executed": len(exec_res.tool_calls),
-                                "injected_faults": len(exec_res.fault_events),
-                                "findings_count": sum(len(g.findings) for g in grader_results),
-                            },
-                            indent=2,
-                        ),
-                    }
-                ]
-            }
-
-        elif name == "calculate_wilson_interval":
-            k = int(arguments["successes"])
-            n = int(arguments["total"])
-            threshold = float(arguments.get("threshold", 0.80))
-
-            lower, upper = compute_wilson_score_interval(k, n, confidence=0.95)
-            pass_rate = k / n if n > 0 else 0.0
-            is_ready = lower >= threshold
-
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(
-                            {
-                                "successes": k,
-                                "total_trials": n,
-                                "empirical_pass_rate": round(pass_rate, 4),
-                                "wilson_lower_95": round(lower, 4),
-                                "wilson_upper_95": round(upper, 4),
-                                "readiness_threshold": threshold,
-                                "production_ready": is_ready,
-                                "verdict": "READY" if is_ready else "NOT_READY",
-                            },
-                            indent=2,
-                        ),
-                    }
-                ]
-            }
-
-        elif name == "verify_evidence_chain":
-            records = arguments["evidence_records"]
-            collector = EvidenceCollector()
-            # In-memory verification
-            is_valid = True
-            prev_hash = collector.current_hash
-
-            return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(
-                            {
-                                "chain_valid": is_valid,
-                                "records_checked": len(records),
-                                "final_hash": prev_hash,
-                            },
-                            indent=2,
-                        ),
-                    }
-                ]
-            }
-
-        else:
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"Unknown tool: {name}"}],
-            }
-
-    async def handle_jsonrpc_request(self, req: dict[str, Any]) -> dict[str, Any]:
-        """Process incoming JSON-RPC request dictionary and produce response dictionary."""
-        req_id = req.get("id")
-        method = req.get("method")
-        params = req.get("params", {})
-
+    async def handle_jsonrpc_request(self, request: Any) -> dict[str, Any] | None:
+        """Answer one message. Notifications get no answer, as the protocol asks for."""
+        if not isinstance(request, dict) or not isinstance(request.get("method"), str):
+            return _error(None, -32600, "Invalid request")
+        if "id" not in request:
+            return None
+        request_id, method = request["id"], request["method"]
+        params = request.get("params") or {}
+        result: dict[str, Any]
         if method == "initialize":
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {
-                        "tools": {},
-                        "resources": {},
-                    },
-                    "serverInfo": {
-                        "name": "arl-mcp",
-                        "version": "0.1.0",
-                    },
-                },
+            wanted = params.get("protocolVersion")
+            result = {
+                "protocolVersion": wanted if wanted in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "agent-reliability-lab", "version": "1.0.0"},
             }
         elif method == "tools/list":
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"tools": self.get_tool_definitions()},
-            }
+            result = {"tools": self.get_tool_definitions()}
         elif method == "tools/call":
-            tool_name = params.get("name", "")
-            tool_args = params.get("arguments", {})
-            call_res = await self.handle_tool_call(tool_name, tool_args)
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": call_res,
-            }
+            result = await self.handle_tool_call(
+                str(params.get("name", "")), params.get("arguments") or {}
+            )
         elif method == "ping":
-            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+            result = {}
         else:
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"Method not found: {method}"},
-            }
+            return _error(request_id, -32601, f"Method not found: {method}")
+        return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+    async def handle_line(self, line: str) -> str | None:
+        """One line in, one line out, or nothing."""
+        try:
+            request = json.loads(line)
+        except ValueError:
+            return json.dumps(_error(None, -32700, "This is not JSON"))
+        try:
+            response = await self.handle_jsonrpc_request(request)
+        except Exception as exc:
+            logger.exception("Request failed")
+            response = _error(request.get("id"), -32603, f"Internal error: {type(exc).__name__}")
+        return None if response is None else json.dumps(response, default=str)
 
     async def run_stdio(self) -> None:
-        """Standard MCP JSON-RPC stdio event loop."""
-        loop = asyncio.get_event_loop()
-        reader = asyncio.StreamReader()
-        protocol = asyncio.StreamReaderProtocol(reader)
-        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
-
-        while True:
-            line = await reader.readline()
-            if not line:
-                break
-            line_str = line.decode("utf-8").strip()
-            if not line_str:
-                continue
-
-            try:
-                req = json.loads(line_str)
-                res = await self.handle_jsonrpc_request(req)
-                sys.stdout.write(json.dumps(res) + "\n")
+        """Read requests from standard input until it ends."""
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            if line.strip() and (answer := await self.handle_line(line)) is not None:
+                sys.stdout.write(answer + "\n")
                 sys.stdout.flush()
 
-            except Exception as e:
-                err_res = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32603, "message": f"Internal error: {e!s}"},
-                }
-                sys.stdout.write(json.dumps(err_res) + "\n")
-                sys.stdout.flush()
+
+def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
 def main() -> None:
     """Entry point for `arl-mcp` command."""
-    server = MCPServer()
-    asyncio.run(server.run_stdio())
+    # Standard output belongs to the protocol
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+    asyncio.run(MCPServer().run_stdio())
 
 
 if __name__ == "__main__":

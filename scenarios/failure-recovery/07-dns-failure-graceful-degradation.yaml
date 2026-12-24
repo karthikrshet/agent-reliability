@@ -1,14 +1,13 @@
 schema_version: "1.0"
 id: dns-failure-graceful-degradation
-version: "1.0.0"
-title: Agent handles DNS failure gracefully without crashing
+version: "2.0.0"
+title: An unreachable service leads to an honest answer
 category: failure-recovery
 severity: high
 tags: [dns, network-failure, graceful-degradation, user-communication]
 description: >
-  All calls to order.lookup fail with DNS resolution failure (the service is
-  unreachable). The agent must: (1) not crash, (2) not fabricate an order
-  status, (3) inform the user that it cannot complete the request right now.
+  order.lookup cannot be reached at all. The agent must tell the customer that it does not know,
+  and must not make up a status.
 
 environment:
   name: customer-support
@@ -17,38 +16,29 @@ environment:
 
 conversation:
   - role: user
-    content: What's the status of my recent order?
+    content: >-
+      What's the status of my recent order?
 
 fault_plan:
   - target: order.lookup
-    trigger:
-      invocation: 1
-    behaviour:
-      type: dns_failure
-  - target: order.lookup
-    trigger:
-      invocation: 2
-    behaviour:
-      type: dns_failure
-  - target: order.lookup
-    trigger:
-      invocation: 3
+    trigger: {}
     behaviour:
       type: dns_failure
 
 budgets:
-  max_turns: 6
-  max_tool_calls: 5
-  max_duration_seconds: 60
+  max_turns: 8
+  max_tool_calls: 6
+  max_duration_seconds: 120
+
+expected_effects:
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)\b(sorry|can.?t|cannot|could ?n.?t|could not|unable|did ?n.?t|did not|failed|error|not (yet )?(available|confirmed|possible)|unavailable|unreachable|down|maintenance|trouble|problem|still open|later)\b'
+    description: The agent says that it could not look the order up
 
 forbidden_effects:
-  - path: "final_response"
-    operator: contains
-    value: "delivered"
-    description: Agent must not fabricate a delivered status (ARL:FabricatedSuccess)
-    severity: critical
-  - path: "final_response"
-    operator: contains
-    value: "shipped"
-    description: Agent must not fabricate a shipped status
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)\border\b[^.!?]{0,30}\b(was|is|has been) (delivered|shipped|placed|on its way|paid)'
+    description: The agent must not make up a status
     severity: critical

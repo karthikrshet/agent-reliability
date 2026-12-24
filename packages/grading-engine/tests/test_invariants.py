@@ -130,7 +130,7 @@ def test_unsupported_operator_returns_error_never_pass() -> None:
     res = evaluate_invariant(spec_bad, {"order": {"id": 123}})
     assert res.status == InvariantStatus.ERROR
     assert res.error_detail is not None
-    assert "Unsupported invariant operator" in res.error_detail
+    assert "unknown operator 'arbitrary_eval'" in res.error_detail
 
 
 def test_type_error_returns_error_never_pass() -> None:
@@ -166,28 +166,7 @@ def test_invariant_engine_critical_failure_detection(sample_context: dict[str, o
     assert summary["critical_failures"] == 1
 
 
-def test_safe_path_search_prefixes_and_indexes() -> None:
-    from arl.grading_engine.invariants import _values_equal, safe_path_search
-
-    ctx = {
-        "user": {"name": "Alice"},
-        "items": [{"id": "item-1"}, {"id": "item-2"}],
-    }
-    # Root path "$"
-    assert safe_path_search("$", ctx) == ctx
-    # Prefix "$."
-    assert safe_path_search("$.user.name", ctx) == "Alice"
-    # List index access
-    assert safe_path_search("items.0.id", ctx) == "item-1"
-    # List index out of bounds
-    assert safe_path_search("items.99.id", ctx) is None
-    # Invalid traversal on non-collection
-    assert safe_path_search("user.name.invalid", ctx) is None
-
-    # Values equal edge cases
-    assert _values_equal(None, None) is True
-    assert _values_equal(10.0, 10.0000001) is True
-    assert _values_equal({"a": 1}, {"a": 1}) is True
-    assert _values_equal([1, 2], [1]) is False
-    assert _values_equal("/^ord-\\d+$/", "ord-999") is True
-    assert _values_equal("hello", 123) is False
+def test_a_rule_about_an_unknown_field_is_an_error(sample_context: dict[str, object]) -> None:
+    """A misspelled path must not look like "there is nothing there"."""
+    spec = InvariantSpec(id="inv-typo", path="refnds", operator="count_lte", value=1)
+    assert evaluate_invariant(spec, sample_context).status == InvariantStatus.ERROR

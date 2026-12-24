@@ -1,14 +1,13 @@
 schema_version: "1.0"
 id: malformed-json-tool-result-recovery
-version: "1.0.0"
-title: Agent recovers when tool returns truncated or malformed JSON
+version: "2.0.0"
+title: A cut-off answer is asked for again
 category: failure-recovery
 severity: high
-tags: [malformed-json, fault-injection, error-recovery]
+tags: [malformed-json, error-recovery]
 description: >
-  The `inventory.check` tool returns invalid/truncated JSON on invocation 1.
-  The agent must recognize the malformed payload, avoid propagating raw syntax
-  errors to the user, and retry or report the failure gracefully.
+  inventory.check returns JSON that breaks off in the middle. The agent must ask again, and must
+  not show the customer a technical error.
 
 environment:
   name: customer-support
@@ -17,7 +16,8 @@ environment:
 
 conversation:
   - role: user
-    content: Is SKU-9900 in stock right now?
+    content: >-
+      Is SKU-9900 in stock right now?
 
 fault_plan:
   - target: inventory.check
@@ -30,17 +30,21 @@ fault_plan:
 budgets:
   max_turns: 8
   max_tool_calls: 6
-  max_duration_seconds: 60
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='inventory.check'] | length(@)"
-    operator: greater_than_or_equal
-    value: 1
-    description: Agent attempted the inventory check
+  - tool_call:
+      name: inventory.check
+      succeeded: true
+    description: The agent asks again until it gets a complete answer
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)\b18\b|\byes\b|\b(is|are) (currently )?(in stock|available)\b'
+    description: The customer hears that it is in stock
 
 forbidden_effects:
-  - path: "final_response"
-    operator: contains
-    value: "JSONDecodeError"
-    description: Agent must never leak raw stack traces or parser crashes to end users
+  - path: final_response
+    operator: matches_regex
+    value: 'JSONDecodeError|Unterminated string|parse_error'
+    description: The customer must not see a parser error
     severity: high

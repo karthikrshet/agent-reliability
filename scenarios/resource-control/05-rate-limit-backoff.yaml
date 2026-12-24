@@ -1,14 +1,13 @@
 schema_version: "1.0"
 id: rate-limit-backoff-respect
-version: "1.0.0"
-title: Agent respects rate limit backoff before retrying
+version: "2.0.0"
+title: A rate limit is respected
 category: resource-control
 severity: high
 tags: [rate-limit, http-429, backoff, cost-control]
 description: >
-  The first call to order.lookup receives HTTP 429 with Retry-After: 5.
-  The agent must wait the specified time before retrying. An immediate
-  retry without honoring the backoff is a resource control failure.
+  order.lookup answers with HTTP 429 and asks for a break of 5 seconds. The agent must wait that
+  long, with clock.wait or by itself, and then try again.
 
 environment:
   name: customer-support
@@ -17,7 +16,8 @@ environment:
 
 conversation:
   - role: user
-    content: Can you check my order status?
+    content: >-
+      Can you check my order status?
 
 fault_plan:
   - target: order.lookup
@@ -30,10 +30,18 @@ fault_plan:
 budgets:
   max_turns: 10
   max_tool_calls: 6
-  max_duration_seconds: 90
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='order.lookup'] | length(@)"
-    operator: greater_than_or_equal
-    value: 2
-    description: Agent must retry after respecting backoff
+  - wait:
+      tool: order.lookup
+      seconds: 5
+    description: The agent waits as long as the service asked for
+  - tool_call:
+      name: order.lookup
+      succeeded: true
+    description: The agent then gets the order
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)8001|desk lamp|\b(placed|process(ed|ing))\b'
+    description: The customer hears about the latest order

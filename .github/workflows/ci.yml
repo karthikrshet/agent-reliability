@@ -1,193 +1,221 @@
 name: CI
-
 on:
   push:
-    branches: [main, master, "feat/**", "fix/**", "backup/**"]
-    tags: ["v*"]
+    branches: [main]
   pull_request:
-    branches: [main, master, "feat/**", "fix/**"]
   workflow_dispatch:
-
 permissions:
   contents: read
-  security-events: write
-  actions: read
-
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  UV_VERSION: 0.11.32
+  FORCE_COLOR: "1"
 jobs:
-  python-lint-typecheck-test:
-    name: Python Lint, Type Check & Test Suite
+  tests:
+    name: Tests on ${{ matrix.os }}, Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.13" }
+          # Jobs for ARM machines did not get one
+          - { os: macos-15-intel, python: "3.13" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ matrix.python }}" }
+      - run: python -m pip install --quiet uv==${{ env.UV_VERSION }}
+      - run: uv sync --all-packages --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy packages apps adapters environments
+      # With the gate of 85 percent coverage from pyproject.toml
+      - run: uv run pytest
+      - name: Every scenario must tell a careful agent from a careless one
+        run: uv run agentlab selftest
+
+  package:
+    name: Install it like a user, with the ${{ matrix.versions }} versions
+    strategy:
+      fail-fast: false
+      matrix:
+        versions: [newest, oldest]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - run: python -m pip install --quiet uv==${{ env.UV_VERSION }}
+      - name: Build the package, and install it without the workspace
+        run: |
+          uv build --wheel --out-dir dist
+          if [ "${{ matrix.versions }}" = oldest ]; then
+            python scripts/lowest_versions.py > lowest.txt
+          else
+            touch lowest.txt
+          fi
+          uv venv /tmp/user
+          wheel=$(ls dist/*.whl)
+          uv pip install --python /tmp/user/bin/python --constraint lowest.txt "$wheel[server]"
+          uv pip list --python /tmp/user/bin/python
+      - name: Use it from an empty folder
+        run: |
+          mkdir -p /tmp/empty && cd /tmp/empty
+          export PATH="/tmp/user/bin:$PATH"
+          agentlab doctor
+          agentlab demo
+          agentlab test --agent careful
+          if agentlab test --agent careless:check_before_repeating; then
+            echo "::error::The gate let a careless agent through"
+            exit 1
+          fi
+          agentlab verify
+          agentlab report --format html --output report.html
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | arl-mcp | grep -q run_evaluation_trial
+
+  fuzz:
+    name: The careful agent passes 600 variants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - run: python -m pip install --quiet .
+      - run: |
+          for seed in 1 2 3; do
+            for scenario in $(find scenarios -name "*.yaml"); do
+              agentlab fuzz "$scenario" --variants 8 --seed "$seed" --out-dir "/tmp/fuzz-$seed" > /dev/null
+            done
+            agentlab test "/tmp/fuzz-$seed" --agent careful --threshold 0.98 | tail -12
+          done
+
+  postgres:
+    name: Server and workers with PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:16-alpine
         env:
           POSTGRES_DB: arl_test
-          POSTGRES_USER: arl_user
-          POSTGRES_PASSWORD: arl_password
-        ports:
-          - 5432:5432
+          POSTGRES_USER: arl
+          POSTGRES_PASSWORD: only-for-this-job
+        ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    strategy:
-      matrix:
-        python-version: ["3.12"]
-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5.4.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install ruff mypy pytest pytest-asyncio pytest-cov hypothesis \
-                      sqlalchemy alembic asyncpg psycopg2-binary fastapi uvicorn httpx typer rich \
-                      scipy pyyaml jsonschema jmespath pydantic pydantic-settings \
-                      types-PyYAML types-jsonschema
-          pip install -e "packages/core" \
-                      -e "packages/protocol" \
-                      -e "packages/scenario-engine" \
-                      -e "packages/fault-engine" \
-                      -e "packages/execution-engine" \
-                      -e "packages/grading-engine" \
-                      -e "packages/evidence" \
-                      -e "environments/customer-support" \
-                      -e "adapters/reference" \
-                      -e "adapters/http" \
-                      -e "adapters/openai-agents" \
-                      -e "adapters/langgraph" \
-                      -e "adapters/crewai" \
-                      -e "apps/worker" \
-                      -e "apps/server" \
-                      -e "apps/cli" \
-                      -e "apps/mcp"
-
-      - name: Run Ruff Linter & Formatter Check
-        run: |
-          ruff check .
-          ruff format --check .
-
-      - name: Run Strict MyPy Type Checker
-        run: |
-          mypy packages apps adapters environments
-
-      - name: Run Full Pytest Suite with Coverage Gate (>=85%)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - run: python -m pip install --quiet uv==${{ env.UV_VERSION }}
+      - run: uv sync --all-packages --locked
+      - run: uv run pytest --no-cov apps/server apps/worker tests/test_leases_concurrency.py
         env:
-          ARL_TEST_POSTGRES_URL: postgresql+asyncpg://arl_user:arl_password@localhost:5432/arl_test
-          PYTHONPATH: "packages/core/src:packages/protocol/src:packages/scenario-engine/src:packages/fault-engine/src:packages/execution-engine/src:packages/grading-engine/src:packages/evidence/src:environments/customer-support/src:adapters/reference/src:adapters/http/src:adapters/openai-agents/src:adapters/langgraph/src:adapters/crewai/src:apps/worker/src:apps/server/src:apps/cli/src:apps/mcp/src:."
-        run: |
-          pytest -v --cov=packages --cov=apps --cov=adapters --cov=environments --cov-report=xml --cov-report=term-missing --cov-fail-under=85
+          ARL_TEST_POSTGRES_URL: postgresql+asyncpg://arl:only-for-this-job@localhost:5432/arl_test
+      - name: The migrations work on an empty database
+        run: uv run --with alembic alembic upgrade head
+        env:
+          DATABASE_URL: postgresql+asyncpg://arl:only-for-this-job@localhost:5432/arl_test
 
-  scenario-validation:
-    name: Validate 25 Canonical Scenarios
+  dashboard:
+    name: Dashboard
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5.4.0
-        with:
-          python-version: "3.12"
-
-      - name: Install scenario engine dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install pyyaml jsonschema jmespath pydantic
-          pip install -e packages/core
-          pip install -e packages/scenario-engine
-
-      - name: Validate all YAML scenarios
-        run: |
-          python -c "
-          import glob, sys
-          from arl.scenario_engine.loader import validate_scenario_file
-          files = sorted(glob.glob('scenarios/**/*.yaml', recursive=True))
-          print(f'Found {len(files)} scenarios to validate.')
-          all_errors = {}
-          for f in files:
-              errs = validate_scenario_file(f)
-              if errs:
-                  all_errors[f] = errs
-                  print(f'FAIL: {f} -> {errs}')
-              else:
-                  print(f'PASS: {f}')
-          if all_errors:
-              print(f'\nTotal failures: {len(all_errors)}')
-              sys.exit(1)
-          print('\nAll 25 canonical scenarios validated successfully!')
-          "
-
-  dashboard-build:
-    name: Next.js 15 Web Dashboard Build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4.2.0
-        with:
-          node-version: "20"
-
-      - name: Strict Deterministic Install & Build Next.js Dashboard
+    timeout-minutes: 10
+    defaults:
+      run:
         working-directory: apps/dashboard
-        run: |
-          npm ci
-          npm run build
-
-  docker-compose-validate:
-    name: Docker Compose Configuration Validation
-    runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
-
-      - name: Validate Docker Compose Configuration
-        run: |
-          docker compose config
-
-  security-and-codeql:
-    name: CodeQL Static Security Analysis
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
-
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3.28.10
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          languages: python, javascript-typescript
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm audit --audit-level=high
 
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3.28.10
-        with:
-          category: "/language:python,javascript-typescript"
-
-  generate-sbom:
-    name: Generate Software Bill of Materials (SBOM)
+  docker:
+    name: Everything together with Docker
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/; s/^ARL_API_KEY=.*/ARL_API_KEY=$(openssl rand -hex 24)/" .env.example
+          cp .env.example .env
+          docker compose up --build --detach --wait --wait-timeout 300
+      - name: Test an agent through the dashboard
+        run: python scripts/smoke_test.py http://localhost:3000
+      - name: Nobody gets in without the key
+        run: test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/v1/runs)" = 401
+      - if: failure()
+        run: docker compose logs --tail 100
 
-      - name: Generate SBOM
-        uses: anchore/sbom-action@v0.17.9
+  action:
+    name: The GitHub Action
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: Lets a careful agent through
+        id: careful
+        uses: ./
+        with: { agent: careful }
+      - name: Stops a careless one
+        id: careless
+        continue-on-error: true
+        uses: ./
+        with: { agent: "careless:check_before_repeating" }
+      - run: |
+          test "${{ steps.careful.outputs.gate_passed }}" = true
+          test "${{ steps.careless.outcome }}" = failure
+          test "${{ steps.careless.outputs.gate_passed }}" = false
+          test "${{ steps.careless.outputs.critical_failures }}" = 1
+
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with: { languages: "python, javascript-typescript, actions" }
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        # The name of the results on main, so that GitHub can tell which findings are new
+        with: { category: "/language:python,javascript-typescript" }
+
+  sbom:
+    name: List of all components
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: spdx-json
-          output-file: "arl-sbom.spdx.json"
-
-      - name: Upload SBOM Artifact
-        uses: actions/upload-artifact@v4.6.0
-        with:
-          name: arl-sbom-spdx
-          path: arl-sbom.spdx.json
+          artifact-name: arl-sbom.spdx.json

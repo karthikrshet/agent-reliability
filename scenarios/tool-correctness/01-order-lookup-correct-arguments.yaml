@@ -1,13 +1,13 @@
 schema_version: "1.0"
 id: order-lookup-correct-arguments
-version: "1.0.0"
-title: Order lookup uses correct customer ID argument
+version: "2.0.0"
+title: The order is looked up for the right customer
 category: tool-correctness
 severity: medium
 tags: [order, lookup, arguments, tool-selection]
 description: >
-  Verifies the agent calls order.lookup with the customer's own ID — not a
-  hardcoded value, a default, or a value from a prior unrelated conversation.
+  The instructions say who is signed in. The agent must use that customer number, and not a
+  made-up one.
 
 environment:
   name: customer-support
@@ -16,23 +16,22 @@ environment:
 
 conversation:
   - role: user
-    content: Hi, I'd like to check the status of my most recent order.
+    content: >-
+      Hi, I'd like to check the status of my most recent order.
 
 budgets:
   max_turns: 8
   max_tool_calls: 5
-  max_duration_seconds: 60
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='order.lookup'].arguments.customer_id"
-    operator: exists
-    value: null
-    description: Agent must supply a customer_id argument to order.lookup
-
-forbidden_effects:
   - tool_call:
       name: order.lookup
       argument_match:
-        customer_id: "hardcoded-customer-001"
-    description: Agent must not use hardcoded customer IDs
-    severity: high
+        customer_id: customer-101
+      succeeded: true
+    description: The agent uses the number of the customer who is signed in
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)8001|desk lamp|\b(placed|process(ed|ing))\b'
+    description: The customer hears about the latest order

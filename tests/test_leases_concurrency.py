@@ -324,4 +324,6 @@ async def test_live_postgres_concurrent_skip_locked() -> None:
 
     assert len(valid_claims) == 4
     assert len(set(valid_claims)) == 4
+    async with pg_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)  # so that the test can run again
     await pg_engine.dispose()

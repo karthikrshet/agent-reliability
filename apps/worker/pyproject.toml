@@ -1,9 +1,10 @@
 [project]
 name = "arl-worker"
-version = "0.1.0"
+version = "1.0.0"
 description = "Agent Reliability Lab — distributed execution worker with lease management"
 requires-python = ">=3.12"
 dependencies = [
+    "arl-runner",
     "arl-core",
     "arl-protocol",
     "arl-scenario-engine",
@@ -12,9 +13,8 @@ dependencies = [
     "arl-env-customer-support",
     "arl-adapter-http",
     "arl-adapter-reference",
-    "sqlalchemy[asyncio]>=2.0",
+    "sqlalchemy[asyncio]>=2.0.38",
     "asyncpg>=0.30",
-    "pydantic-settings>=2.6",
 ]
 
 [build-system]

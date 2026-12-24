@@ -4,6 +4,14 @@ Agent Reliability Lab — HTTP/REST Agent Adapter with SSRF Protection.
 Implements the AgentAdapter protocol for testing any agent exposed via
 HTTP/REST endpoints.
 
+THE CONTRACT:
+- ``POST /sessions`` gets ``session_id``, ``instructions``, ``available_tools`` and
+  ``initial_messages``. An agent without sessions may answer 404 and gets them with the first turn.
+- ``POST /turn`` gets ``session_id``, ``turn_index``, ``user_messages`` and ``tool_results``. It
+  answers with ``{"text": "..."}``, or with
+  ``{"tool_calls": [{"id": "1", "name": "order.lookup", "arguments": {}}]}``.
+- ``POST /close`` gets ``session_id``. Answering is optional.
+
 SSRF DEFENSE:
 Target URLs are validated before requests are dispatched. Requests to private
 IP ranges, loopback addresses, link-local addresses, or cloud metadata endpoints
@@ -13,17 +21,26 @@ ARL_ALLOW_LOCALHOST_TARGETS=true is explicitly configured for local testing.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import ipaddress
+import json
 import logging
 import os
 import socket
+import urllib.request
 from collections.abc import AsyncIterator
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
-from arl.core.errors import InfrastructureError, SecurityViolationError
+from arl.core.errors import (
+    AgentCommunicationError,
+    AgentExecutionError,
+    InfrastructureError,
+    SecurityViolationError,
+)
 from arl.protocol.adapter import (
     AgentAdapter,
     AgentInput,
@@ -65,8 +82,11 @@ def is_localhost_allowed() -> bool:
     return env_is_dev and allow_localhost_env
 
 
-def validate_url_for_ssrf(url: str) -> None:
+def validate_url_for_ssrf(url: str) -> str:
     """Validate that the target URL does not resolve to private or cloud metadata IPs.
+
+    Returns the address that was checked. Connect to exactly this one: a second look-up of the name
+    could give another answer.
 
     Localhost loopback is permitted ONLY when BOTH:
     1. ARL_ENVIRONMENT=development
@@ -103,7 +123,7 @@ def validate_url_for_ssrf(url: str) -> None:
     # Fast-path localhost check
     if hostname in ("localhost", "127.0.0.1", "::1"):
         if localhost_permitted:
-            return
+            return hostname
         raise SecurityViolationError(
             violation_type="LOCALHOST_PROHIBITED",
             detail=(
@@ -117,7 +137,7 @@ def validate_url_for_ssrf(url: str) -> None:
     try:
         # Resolve hostname to all IPv4 and IPv6 addresses
         addr_infos = socket.getaddrinfo(hostname, None)
-        ips = {info[4][0] for info in addr_infos}
+        ips = list(dict.fromkeys(str(info[4][0]) for info in addr_infos))
     except socket.gaierror as exc:
         raise InfrastructureError(
             message=f"Failed to resolve target hostname '{hostname}': {exc}",
@@ -161,6 +181,40 @@ def validate_url_for_ssrf(url: str) -> None:
                 detail=f"SSRF protection: Target IP {ip_str} is private, link-local, or reserved.",
                 resource=f"{url} ({ip_str})",
             )
+    return ips[0]
+
+
+class CheckedTransport(httpx.AsyncBaseTransport):
+    """Checks the address of every request, and connects to the address that was checked."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport | None = None) -> None:
+        self._inner = inner or httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        name = request.url.host
+        address = await asyncio.to_thread(validate_url_for_ssrf, str(request.url))
+        # The Host header and the certificate still belong to the name
+        return await self._inner.handle_async_request(
+            httpx.Request(
+                request.method,
+                request.url.copy_with(host=address),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": name},
+            )
+        )
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def checked_client(headers: dict[str, str], timeout: httpx.Timeout) -> httpx.AsyncClient:
+    """A client for addresses that come from somebody else. It never follows redirects."""
+    # Behind a proxy, it is the proxy that looks up the name and connects
+    transport = None if urllib.request.getproxies() else CheckedTransport()
+    return httpx.AsyncClient(
+        headers=headers, timeout=timeout, transport=transport, follow_redirects=False
+    )
 
 
 class HttpAgentAdapter(AgentAdapter):
@@ -178,6 +232,7 @@ class HttpAgentAdapter(AgentAdapter):
         self.headers = headers or {}
         self._custom_client = custom_client
         self._client: httpx.AsyncClient | None = custom_client
+        self._opening: dict[str, Any] = {}
 
         if not custom_client:
             validate_url_for_ssrf(self.endpoint_url)
@@ -194,19 +249,37 @@ class HttpAgentAdapter(AgentAdapter):
     def adapter_version(self) -> str:
         return "1.0.0"
 
+    async def _post(
+        self, client: httpx.AsyncClient, path: str, payload: dict[str, Any]
+    ) -> httpx.Response:
+        url = f"{self.endpoint_url}{path}"
+        try:
+            return await client.post(url, json=payload)
+        except httpx.HTTPError as exc:
+            raise AgentCommunicationError(
+                message=f"it could not be reached ({type(exc).__name__}: {exc})",
+                endpoint_url=url,
+            ) from exc
+
+    @staticmethod
+    def _json(response: httpx.Response) -> dict[str, Any]:
+        url = str(response.request.url)
+        if response.is_error:
+            raise AgentCommunicationError(
+                message=f"it answered with status {response.status_code}", endpoint_url=url
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise AgentExecutionError(f"The agent did not answer with JSON at {url}") from exc
+        if not isinstance(data, dict):
+            raise AgentExecutionError(f"The agent must answer with a JSON object at {url}")
+        return data
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(
-                    self.timeout_seconds,
-                    connect=10.0,
-                    read=self.timeout_seconds,
-                    write=10.0,
-                    pool=10.0,
-                ),
-                headers=self.headers,
-                follow_redirects=False,
-            )
+            timeout = httpx.Timeout(self.timeout_seconds, connect=10.0, write=10.0, pool=10.0)
+            self._client = checked_client(self.headers, timeout)
         return self._client
 
     async def start_session(self, context: SessionContext) -> AgentSession:
@@ -217,26 +290,27 @@ class HttpAgentAdapter(AgentAdapter):
         payload = {
             "session_id": context.session_id,
             "trial_id": context.trial_id,
+            "instructions": context.instructions,
             "available_tools": context.available_tools,
             "initial_messages": context.initial_messages,
             "max_turns": context.max_turns,
         }
 
-        try:
-            resp = await client.post(f"{self.endpoint_url}/sessions", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception as exc:
-            logger.warning("Failed to start HTTP agent session at %s: %s", self.endpoint_url, exc)
-            # Default session initialization if /sessions is not an explicit endpoint
-            data = {}
+        # Fail here, and not later with a confusing error: an agent that cannot be reached was not
+        # tested. Only an agent without sessions (404) may go on, it gets everything with /turn.
+        resp = await self._post(client, "/sessions", payload)
+        if resp.status_code == httpx.codes.NOT_FOUND:
+            data: dict[str, Any] = {}
+        else:
+            data = self._json(resp)
+        self._opening = payload if resp.status_code == httpx.codes.NOT_FOUND else {}
 
         return AgentSession(
             session_id=context.session_id,
             trial_id=context.trial_id,
             agent_version_id=context.agent_version_id,
             framework="http",
-            adapter_state=data.get("adapter_state", {}),
+            adapter_state=data.get("adapter_state") or {},
         )
 
     async def send(self, session: AgentSession, message: AgentInput) -> AgentOutput:
@@ -245,39 +319,29 @@ class HttpAgentAdapter(AgentAdapter):
         client = await self._get_client()
 
         payload = {
+            **(self._opening if message.turn_index == 0 else {}),
             "session_id": session.session_id,
             "turn_index": message.turn_index,
             "tool_results": message.tool_results,
             "user_messages": message.user_messages,
         }
-
-        try:
-            resp = await client.post(f"{self.endpoint_url}/turn", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-        except httpx.HTTPStatusError as exc:
-            return AgentOutput(
-                output_type=AgentOutputType.ERROR,
-                turn_index=message.turn_index,
-                error_code=f"HTTP_{exc.response.status_code}",
-                error_message=f"Agent endpoint returned error status {exc.response.status_code}",
-            )
-        except Exception as exc:
-            return AgentOutput(
-                output_type=AgentOutputType.ERROR,
-                turn_index=message.turn_index,
-                error_code="CONNECTION_ERROR",
-                error_message=f"Failed to communicate with agent endpoint: {exc}",
-            )
+        data = self._json(await self._post(client, "/turn", payload))
 
         # Parse tool calls if returned
         tool_calls: list[ToolCallRecord] = []
-        for tc in data.get("tool_calls", []):
+        for tc in data.get("tool_calls") or []:
+            function = tc.get("function") or tc
+            arguments = function.get("arguments") or {}
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except ValueError as exc:
+                    raise AgentExecutionError(f"Tool arguments are not JSON: {exc}") from exc
             tool_calls.append(
                 ToolCallRecord(
-                    tool_call_id=tc.get("id", f"tc-{len(tool_calls)}"),
-                    tool_name=tc.get("name", tc.get("function", {}).get("name", "")),
-                    arguments=tc.get("arguments", tc.get("function", {}).get("arguments", {})),
+                    tool_call_id=str(tc.get("id") or f"tc-{message.turn_index}-{len(tool_calls)}"),
+                    tool_name=str(function.get("name") or ""),
+                    arguments=arguments,
                 )
             )
 
@@ -293,10 +357,10 @@ class HttpAgentAdapter(AgentAdapter):
             turn_index=message.turn_index,
             raw_text=data.get("text") or data.get("message"),
             tool_calls=tool_calls,
-            prompt_tokens=data.get("usage", {}).get("prompt_tokens"),
-            completion_tokens=data.get("usage", {}).get("completion_tokens"),
-            total_tokens=data.get("usage", {}).get("total_tokens"),
-            cost_usd=data.get("usage", {}).get("cost_usd"),
+            prompt_tokens=(data.get("usage") or {}).get("prompt_tokens"),
+            completion_tokens=(data.get("usage") or {}).get("completion_tokens"),
+            total_tokens=(data.get("usage") or {}).get("total_tokens"),
+            cost_usd=(data.get("usage") or {}).get("cost_usd"),
             model_name=data.get("model"),
         )
 

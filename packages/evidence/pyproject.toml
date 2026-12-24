@@ -4,16 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "arl-evidence"
-version = "0.1.0"
+version = "1.0.0"
 description = "Immutable cryptographic evidence collection and audit reporting for Agent Reliability Lab"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "arl-core>=0.1.0",
-    "arl-protocol>=0.1.0",
-    "arl-scenario-engine>=0.1.0",
-    "arl-execution-engine>=0.1.0",
-    "arl-grading-engine>=0.1.0",
+    "arl-core",
+    "arl-protocol",
+    "arl-scenario-engine",
+    "arl-execution-engine",
+    "arl-grading-engine",
     "pydantic>=2.7.0",
 ]
 

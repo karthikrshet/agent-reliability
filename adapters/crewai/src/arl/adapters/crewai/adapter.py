@@ -83,8 +83,10 @@ class CrewAIAgentAdapter(AgentAdapter):
 
     async def start_session(self, context: SessionContext) -> AgentSession:
         """Initialize an execution session for a CrewAI agent."""
+        system = [{"role": "system", "content": context.instructions}]
         adapter_state: dict[str, Any] = {
-            "history": [],
+            "history": system if context.instructions else [],
+            "tools": context.available_tools,
             "current_step": 0,
             "crew_config": dict(self.base_config),
             "pending_tool_calls": {},
@@ -113,16 +115,18 @@ class CrewAIAgentAdapter(AgentAdapter):
         state["current_step"] = message.turn_index
 
         for msg in message.user_messages:
-            state["history"].append({"role": "user", "content": msg.get("content", "")})
+            state["history"].append(
+                {"role": msg.get("role", "user"), "content": msg.get("content", "")}
+            )
 
         # Inject tool results if delivered
         for tr in message.tool_results:
             state["history"].append(
                 {
                     "role": "tool",
-                    "tool_call_id": tr.get("tool_call_id"),
-                    "output": tr.get("result"),
-                    "error": tr.get("error"),
+                    "tool_call_id": tr["tool_call_id"],
+                    "output": tr["output"],
+                    "error": tr["is_error"],
                 }
             )
 
@@ -171,6 +175,7 @@ class CrewAIAgentAdapter(AgentAdapter):
             "input": user_text,
             "tool_results": message.tool_results,
             "history": list(state["history"]),
+            "tools": state["tools"],
             "turn_index": message.turn_index,
         }
 
@@ -227,6 +232,16 @@ class CrewAIAgentAdapter(AgentAdapter):
                     )
                 )
             state["pending_tool_calls"] = {tc.tool_call_id: tc for tc in tool_calls}
+            state["history"].append(
+                {
+                    "role": "assistant",
+                    "content": raw_result.get("text"),
+                    "tool_calls": [
+                        {"id": tc.tool_call_id, "name": tc.tool_name, "arguments": tc.arguments}
+                        for tc in tool_calls
+                    ],
+                }
+            )
             return AgentOutput(
                 output_type=AgentOutputType.TOOL_CALLS,
                 turn_index=turn_index,

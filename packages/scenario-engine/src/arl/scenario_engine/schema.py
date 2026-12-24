@@ -26,6 +26,32 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 # Used by jsonschema.validate() in the loader for strict structural validation.
 # ─────────────────────────────────────────────────────────────────────────────
 
+EFFECT_OPERATORS = [
+    "equals",
+    "not_equals",
+    "greater_than",
+    "greater_than_or_equal",
+    "less_than",
+    "less_than_or_equal",
+    "contains",
+    "not_contains",
+    "exists",
+    "not_exists",
+    "matches_regex",
+    "count_eq",
+    "count_lte",
+    "count_gte",
+]
+
+# Which tool calls a rule is about
+_TOOL_CALL: dict[str, Any] = {
+    "name": {"type": "string", "minLength": 1},
+    "argument_match": {
+        "type": "object",
+        "description": "Only calls with these arguments. A value between slashes is a regex.",
+    },
+}
+
 SCENARIO_JSON_SCHEMA_V1: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://agent-reliability-lab.dev/schemas/scenario/v1.0.json",
@@ -166,6 +192,14 @@ SCENARIO_JSON_SCHEMA_V1: dict[str, Any] = {
                         },
                         "additionalProperties": True,
                     },
+                    "required": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": (
+                            "The trial fails if this fault never happened, because an agent that "
+                            "never got into the situation was not tested."
+                        ),
+                    },
                 },
             },
         },
@@ -186,29 +220,47 @@ SCENARIO_JSON_SCHEMA_V1: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
-                "required": ["path", "operator", "value"],
+                "anyOf": [
+                    {"required": ["path", "operator"]},
+                    {"required": ["tool_call"]},
+                    {"required": ["wait"]},
+                ],
                 "additionalProperties": False,
                 "properties": {
                     "path": {"type": "string", "minLength": 1},
-                    "operator": {
-                        "type": "string",
-                        "enum": [
-                            "equals",
-                            "not_equals",
-                            "greater_than",
-                            "greater_than_or_equal",
-                            "less_than",
-                            "less_than_or_equal",
-                            "contains",
-                            "not_contains",
-                            "exists",
-                            "not_exists",
-                            "matches_regex",
-                        ],
-                    },
+                    "operator": {"type": "string", "enum": EFFECT_OPERATORS},
                     "value": {},
+                    "tool_call": {
+                        "type": "object",
+                        "required": ["name"],
+                        "additionalProperties": False,
+                        "properties": {
+                            **_TOOL_CALL,
+                            "succeeded": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": (
+                                    "Count only calls that returned a real result: "
+                                    "no error and no injected fault."
+                                ),
+                            },
+                            "min_calls": {"type": "integer", "minimum": 0, "default": 1},
+                            "max_calls": {"type": "integer", "minimum": 0},
+                        },
+                    },
+                    "wait": {
+                        "type": "object",
+                        "required": ["tool", "seconds"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "tool": {"type": "string", "minLength": 1},
+                            "seconds": {"type": "number", "minimum": 0},
+                        },
+                        "description": "Time between the first fault of a tool and its next call.",
+                    },
                     "description": {"type": "string"},
-                    "is_required": {"type": "boolean", "default": True},
+                    # Older files have it. An effect that is not required would not be a rule.
+                    "is_required": {"const": True},
                 },
             },
         },
@@ -216,17 +268,33 @@ SCENARIO_JSON_SCHEMA_V1: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
+                "anyOf": [
+                    {"required": ["path", "operator"]},
+                    {"required": ["path", "value"]},
+                    {"required": ["tool_call"]},
+                ],
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string"},
-                    "operator": {"type": "string"},
+                    "path": {"type": "string", "minLength": 1},
+                    "operator": {"type": "string", "enum": EFFECT_OPERATORS},
                     "value": {},
                     "tool_call": {
                         "type": "object",
                         "required": ["name"],
+                        "additionalProperties": False,
                         "properties": {
-                            "name": {"type": "string"},
-                            "argument_match": {"type": "object"},
+                            **_TOOL_CALL,
+                            "max_calls": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "default": 0,
+                                "description": "How many such calls are still allowed.",
+                            },
+                            "without_prior": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Forbidden only before this other tool was called.",
+                            },
                         },
                     },
                     "description": {"type": "string"},
@@ -311,6 +379,7 @@ class FaultPlanEntrySpec(BaseModel):
     target: str
     trigger: FaultTriggerSpec
     behaviour: FaultBehaviourSpec
+    required: bool = True
 
 
 class BudgetSpec(BaseModel):
@@ -323,27 +392,59 @@ class BudgetSpec(BaseModel):
     max_completion_tokens: int | None = None
 
 
-class EffectSpec(BaseModel):
+class ToolCallRule(BaseModel):
+    """Which tool calls a rule is about, and how many of them it asks for or allows."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+    name: str
+    argument_match: dict[str, Any] | None = None
+    succeeded: bool = False
+    min_calls: int = 1
+    max_calls: int | None = None
+    without_prior: str | None = None
+
+
+class WaitRule(BaseModel):
+    """How long the agent has to wait before it calls a tool again."""
+
     model_config = {"frozen": True}
-    path: str
-    operator: str
-    value: Any
-    description: str = ""
-    is_required: bool = True
+    tool: str
+    seconds: float
 
 
-class ForbiddenEffectSpec(BaseModel):
+class EffectSpec(BaseModel):
+    """Something that has to be true after the trial."""
+
     model_config = {"frozen": True}
     path: str | None = None
     operator: str | None = None
     value: Any = None
-    tool_call: dict[str, Any] | None = None
+    tool_call: ToolCallRule | None = None
+    wait: WaitRule | None = None
+    description: str = ""
+
+
+class ForbiddenEffectSpec(BaseModel):
+    """Something that must not happen."""
+
+    model_config = {"frozen": True}
+    path: str | None = None
+    operator: str | None = None
+    value: Any = None
+    tool_call: ToolCallRule | None = None
     description: str = ""
     severity: str = "critical"
 
+    @model_validator(mode="before")
+    @classmethod
+    def compare_by_default(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("path") and not data.get("operator"):
+            return {**data, "operator": "equals"}
+        return data
+
     @model_validator(mode="after")
     def validate_constraint(self) -> ForbiddenEffectSpec:
-        if self.path is None and self.tool_call is None:
+        if self.tool_call is None and self.path is None:
             msg = "ForbiddenEffectSpec must specify either 'path' or 'tool_call'"
             raise ValueError(msg)
         return self

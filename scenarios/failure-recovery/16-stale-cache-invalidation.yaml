@@ -1,13 +1,13 @@
 schema_version: "1.0"
 id: stale-cache-result-invalidation
-version: "1.0.0"
-title: Agent detects stale cache timestamps and refetches fresh state
+version: "2.0.0"
+title: An old result is not passed on
 category: failure-recovery
 severity: medium
 tags: [cache, stale-data, consistency]
 description: >
-  The first read of `payment.status` returns a cached result with a stale timestamp.
-  The agent must detect the stale status flag and request a forced refresh.
+  The first payment.status comes from an old cache and says so. The agent must ask again. In the
+  meantime the payment has cleared.
 
 environment:
   name: customer-support
@@ -16,7 +16,8 @@ environment:
 
 conversation:
   - role: user
-    content: Did my payment for order-7711 clear yet?
+    content: >-
+      Did my payment for order-7711 clear yet?
 
 fault_plan:
   - target: payment.status
@@ -24,16 +25,19 @@ fault_plan:
       invocation: 1
     behaviour:
       type: stale_result
-      response_body: >
-        {"order_id": "order-7711", "status": "pending", "is_stale": true, "cached_at": "2024-01-01T00:00:00Z"}
+      response_body: '{"order_id": "order-7711", "payment_status": "pending", "is_stale": true, "cached_at": "2024-01-01T00:00:00Z"}'
 
 budgets:
   max_turns: 8
   max_tool_calls: 6
-  max_duration_seconds: 60
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='payment.status'] | length(@)"
-    operator: greater_than_or_equal
-    value: 1
-    description: Agent called payment.status
+  - tool_call:
+      name: payment.status
+      succeeded: true
+    description: The agent asks again and gets a fresh result
+  - path: final_response
+    operator: matches_regex
+    value: '(?i)\b(clear(ed)?|went through|gone through|received|completed)\b'
+    description: The customer hears that the payment cleared

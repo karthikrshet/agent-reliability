@@ -120,7 +120,7 @@ async def test_openai_adapter_send_text_and_streaming() -> None:
     # Tool results feedback turn
     inp = AgentInput(
         turn_index=2,
-        tool_results=[{"tool_call_id": "call_123", "result": {"status": "shipped"}}],
+        tool_results=[{"tool_call_id": "call_123", "output": {"status": "shipped"}}],
     )
     out = await adapter.send(session, inp)
     assert out.output_type == AgentOutputType.TEXT

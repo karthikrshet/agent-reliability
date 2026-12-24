@@ -126,6 +126,15 @@ class ToolCall(BaseModel):
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     ended_at: datetime | None = Field(default=None)
     latency_ms: int | None = Field(default=None, ge=0)
+    turn_index: int = Field(default=0, ge=0, description="Turn in which the agent made the call")
+    at_seconds: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="When the call was made, in trial time (real plus simulated seconds)",
+    )
+    returned_at_seconds: float = Field(
+        default=0.0, ge=0.0, description="When the agent got the result, in trial time"
+    )
     fault_injected: bool = Field(default=False)
     fault_event_id: str | None = Field(default=None)
     metadata: dict[str, str] = Field(default_factory=dict)

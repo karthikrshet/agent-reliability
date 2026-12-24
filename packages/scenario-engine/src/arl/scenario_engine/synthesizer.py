@@ -1,10 +1,9 @@
 """
 Agent Reliability Lab — Production Incident-to-Scenario Synthesizer.
 
-Ingests production traces, error logs, and post-mortem incident payloads
-(e.g., OpenTelemetry, Sentry, Datadog, or native JSON crash dumps), extracts
-root-cause fault events and triggers, and deterministically synthesizes schema-valid
-ARL evaluation scenarios (SCENARIO_JSON_SCHEMA_V1) for automated regression gating.
+Turns a JSON file about an incident into a scenario: the messages, and the tools that failed, on the
+same call and in the same way. What the agent should have done is not in such a file. The rules come
+from ``forbidden_actions``, or you add them by hand.
 """
 
 from __future__ import annotations
@@ -221,7 +220,7 @@ class IncidentSynthesizer:
 
             is_fault = (
                 event.get("status") in ("error", "failed", "fault")
-                or event.get("http_status", 200) >= 400
+                or int(event.get("http_status") or 200) >= 400
                 or "error" in event
                 or "error_message" in event
                 or "fault_type" in event
@@ -264,6 +263,8 @@ class IncidentSynthesizer:
                         "description": fb.get("reason", "Action forbidden after fault trigger"),
                         "severity": fb.get("severity", "critical"),
                     }
+                    if "max_calls" in fb:
+                        fb_item["tool_call"]["max_calls"] = int(fb["max_calls"])
                     if "arguments" in fb:
                         fb_item["tool_call"]["argument_match"] = fb["arguments"]
                     forbidden_effects.append(fb_item)
@@ -276,7 +277,7 @@ class IncidentSynthesizer:
             "title": title,
             "category": chosen_cat,
             "severity": chosen_sev,
-            "tags": list({*trace.get("tags", []), "incident-replay", "auto-synthesized"}),
+            "tags": sorted({*trace.get("tags", []), "incident-replay", "auto-synthesized"}),
             "description": desc,
             "environment": env_spec,
             "conversation": conv,
@@ -309,7 +310,7 @@ class IncidentSynthesizer:
         data = self.synthesize_from_dict(
             trace, scenario_id=scenario_id, category=category, severity=severity
         )
-        return yaml.dump(data, sort_keys=False, allow_unicode=True)
+        return str(yaml.dump(data, sort_keys=False, allow_unicode=True))
 
     def synthesize_scenario(
         self,

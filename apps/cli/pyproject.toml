@@ -4,21 +4,22 @@ build-backend = "hatchling.build"
 
 [project]
 name = "arl-cli"
-version = "0.1.0"
+version = "1.0.0"
 description = "Command-line interface (agentlab) for Agent Reliability Lab"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "arl-core>=0.1.0",
-    "arl-protocol>=0.1.0",
-    "arl-scenario-engine>=0.1.0",
-    "arl-fault-engine>=0.1.0",
-    "arl-execution-engine>=0.1.0",
-    "arl-grading-engine>=0.1.0",
-    "arl-evidence>=0.1.0",
-    "arl-env-customer-support>=0.1.0",
-    "arl-adapter-reference>=0.1.0",
-    "arl-adapter-http>=0.1.0",
+    "arl-runner",
+    "arl-core",
+    "arl-protocol",
+    "arl-scenario-engine",
+    "arl-fault-engine",
+    "arl-execution-engine",
+    "arl-grading-engine",
+    "arl-evidence",
+    "arl-env-customer-support",
+    "arl-adapter-reference",
+    "arl-adapter-http",
     "typer>=0.12.0",
     "rich>=13.7.0",
     "httpx>=0.27.0",

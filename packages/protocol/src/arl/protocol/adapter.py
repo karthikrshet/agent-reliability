@@ -19,6 +19,8 @@ Adapters must not execute or eval any content returned by the agent.
 from __future__ import annotations
 
 import enum
+import json
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
@@ -53,10 +55,17 @@ class SessionContext(BaseModel):
             "Typically OpenAI function-calling format."
         ),
     )
+    instructions: str = Field(
+        default="",
+        description="System prompt of the environment: who the agent works for, and for whom",
+    )
     # Scenario conversation starter
     initial_messages: list[dict[str, str]] = Field(
         ...,
-        description="Initial conversation messages (role + content pairs)",
+        description=(
+            "The conversation so far (role + content pairs). The first AgentInput.user_messages "
+            "repeats it, so an adapter must use only one of the two."
+        ),
     )
     # Budget constraints communicated to the adapter
     max_turns: int = Field(default=20, gt=0)
@@ -118,6 +127,60 @@ class ToolCallRecord(BaseModel):
     )
 
 
+def portable_tools(
+    tools: list[dict[str, Any]], instructions: str = ""
+) -> tuple[list[dict[str, Any]], str, dict[str, str]]:
+    """Tool definitions with names that every model accepts, such as order_lookup.
+
+    The APIs of OpenAI and Anthropic refuse a request with a dot in a tool name. Returns the tools,
+    the instructions with the same names, and which real name belongs to which new one.
+    """
+    names: dict[str, str] = {}
+    for tool in tools:
+        name = str((tool.get("function") or tool)["name"])
+        portable = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:64]
+        if portable in names:
+            raise ValueError(
+                f"The tools {names[portable]!r} and {name!r} need more different names"
+            )
+        names[portable] = name
+
+    def rename(text: str) -> str:
+        for portable, name in names.items():
+            if portable != name:
+                text = re.sub(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", portable, text)
+        return text
+
+    renamed = []
+    for tool, portable in zip(tools, names, strict=True):
+        inner = tool.get("function") or tool
+        changed = {**inner, "name": portable}
+        if "description" in inner:
+            changed["description"] = rename(str(inner["description"]))
+        renamed.append({**tool, "function": changed} if "function" in tool else changed)
+    return renamed, rename(instructions), names
+
+
+def tool_result(tool_call_id: str, tool_name: str, output: Any, is_error: bool) -> dict[str, Any]:
+    """The one format in which the engine hands a tool result to an adapter."""
+    return {
+        "tool_call_id": tool_call_id,
+        "tool_name": tool_name,
+        "output": output,
+        "is_error": is_error,
+    }
+
+
+def tool_result_text(result: dict[str, Any]) -> str:
+    """The result as text for a model.
+
+    Raises KeyError if there is no output. An adapter that hands an empty result to the agent
+    would hide every fault from it, so that must not happen silently.
+    """
+    output = result["output"]
+    return output if isinstance(output, str) else json.dumps(output, default=str)
+
+
 class AgentInput(BaseModel):
     """Input sent to the agent for a single turn."""
 
@@ -127,7 +190,7 @@ class AgentInput(BaseModel):
     # Tool results to deliver (empty on first turn)
     tool_results: list[dict[str, Any]] = Field(
         default_factory=list,
-        description="Tool results in the format the adapter/framework expects",
+        description="Results of the calls of the previous turn, each made by tool_result()",
     )
     # Additional user messages (empty if no new user message this turn)
     user_messages: list[dict[str, str]] = Field(default_factory=list)

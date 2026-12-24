@@ -5,35 +5,10 @@ unreadable evidence is reported as such instead of being disguised as "not found
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-
-from arl.core.storage.models import Base
-from arl.server.db import engine
-from arl.server.main import app
-
-
-@pytest.fixture(autouse=True)
-async def prepare_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncGenerator[None, None]:
-    """Empty database tables, and a working directory whose .arl/ the test controls."""
-    monkeypatch.chdir(tmp_path)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-
-
-@pytest.fixture
-async def client() -> AsyncGenerator[AsyncClient, None]:
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
-        yield ac
+from httpx import AsyncClient
 
 
 @pytest.mark.asyncio
@@ -56,3 +31,9 @@ async def test_corrupt_evidence_is_reported_not_disguised_as_missing(
 
     assert response.status_code == 500
     assert "unreadable" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("name", ["..", "%2e%2e%2f%2e%2e", "..%5C..", "a.b", "run-1%00"])
+async def test_a_run_id_cannot_leave_the_folder(client: AsyncClient, name: str) -> None:
+    response = await client.get(f"/api/v1/runs/{name}/report")
+    assert response.status_code in (400, 404)

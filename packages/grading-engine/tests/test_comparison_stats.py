@@ -37,6 +37,17 @@ def test_mcnemar_statistically_significant() -> None:
     assert is_sig is True
 
 
+@pytest.mark.parametrize(
+    ("worse", "better", "p_value"),
+    [(1, 0, 1.0), (5, 0, 0.0625), (6, 0, 0.0312), (9, 1, 0.0215)],
+)
+def test_mcnemar_counts_exactly_when_there_are_few_pairs(
+    worse: int, better: int, p_value: float
+) -> None:
+    """Values of the two-sided binomial test, 2 * P(X <= better) with n = worse + better."""
+    assert compute_mcnemar_test((10, worse, better, 10))[1] == p_value
+
+
 def test_mcnemar_invalid_counts() -> None:
     """Negative counts in contingency table must raise ValueError."""
     with pytest.raises(ValueError, match="must be non-negative integers"):

@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from arl.adapters.http.adapter import validate_url_for_ssrf
+from arl.adapters.http.adapter import checked_client, validate_url_for_ssrf
 from arl.core.errors import AgentCommunicationError, AgentExecutionError
 from arl.protocol.adapter import (
     AgentAdapter,
@@ -27,6 +27,7 @@ from arl.protocol.adapter import (
     InterruptionResolution,
     SessionContext,
     ToolCallRecord,
+    tool_result_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,10 +50,8 @@ class OpenAIAgentAdapter(AgentAdapter):
         self.model = model
         self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         self.timeout_seconds = timeout_seconds
-        self.system_prompt = (
-            system_prompt
-            or "You are a customer support agent. Help the user by executing available tools accurately."
-        )
+        # Without one, the environment says who the agent works for, and for which customer
+        self.system_prompt = system_prompt
         self.extra_headers = extra_headers or {}
         self._custom_client = custom_client
         self._client: httpx.AsyncClient | None = custom_client
@@ -81,7 +80,8 @@ class OpenAIAgentAdapter(AgentAdapter):
             }
             if self.api_key:
                 headers["Authorization"] = f"Bearer {self.api_key}"
-            self._client = httpx.AsyncClient(timeout=self.timeout_seconds, headers=headers)
+            timeout = httpx.Timeout(self.timeout_seconds, connect=10.0)
+            self._client = checked_client(headers, timeout)
         return self._client
 
     async def init_session(self, context: SessionContext) -> AgentSession:
@@ -92,9 +92,9 @@ class OpenAIAgentAdapter(AgentAdapter):
         if not self._custom_client:
             validate_url_for_ssrf(self.endpoint_url)
 
+        # The conversation itself comes with the first send()
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": self.system_prompt},
-            *context.initial_messages,
+            {"role": "system", "content": self.system_prompt or context.instructions}
         ]
 
         # Build OpenAI tools schema list
@@ -165,18 +165,15 @@ class OpenAIAgentAdapter(AgentAdapter):
         messages: list[dict[str, Any]] = list(state.get("messages", []))
         tools: list[dict[str, Any]] = state.get("tools", [])
 
-        # 1. Append tool results if returning from a previous tool call
-        if message.tool_results:
-            for tr in message.tool_results:
-                tc_id = tr.get("tool_call_id", "call_default")
-                res_content = tr.get("result", {})
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc_id,
-                        "content": json.dumps(res_content, default=str),
-                    }
-                )
+        # 1. Append the results of the calls that the model asked for
+        messages.extend(
+            {
+                "role": "tool",
+                "tool_call_id": result["tool_call_id"],
+                "content": tool_result_text(result),
+            }
+            for result in message.tool_results
+        )
 
         # 2. Append new user messages
         if message.user_messages:
@@ -222,7 +219,7 @@ class OpenAIAgentAdapter(AgentAdapter):
 
         choice = choices[0]
         choice_msg = choice.get("message", {})
-        tool_calls_raw = choice_msg.get("tool_calls", [])
+        tool_calls_raw = choice_msg.get("tool_calls") or []
         text_content = choice_msg.get("content")
 
         # Record assistant response into conversation history

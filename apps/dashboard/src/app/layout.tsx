@@ -1,37 +1,37 @@
-import type { Metadata } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
-import "./globals.css";
+import type { Metadata, Viewport } from "next";
+import localFont from "next/font/local";
+import type { ReactNode } from "react";
 import { AppShell } from "@/components/AppShell";
+import "./globals.css";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
+const text = localFont({
+  src: "./fonts/schibsted-grotesk.woff2",
+  variable: "--font-text",
+  weight: "400 900",
 });
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
+const mono = localFont({
+  src: "./fonts/sometype-mono.woff2",
   variable: "--font-mono",
-  display: "swap",
+  weight: "400 700",
 });
 
 export const metadata: Metadata = {
-  title: "Agent Reliability Lab — Break your AI agent before production does",
-  description:
-    "Deterministic fault injection, stateful distributed-systems invariants, reproducible failure replay, and fail-closed CI gates for autonomous AI agents.",
-  icons: {
-    icon: "/logo.png",
-  },
+  title: { default: "Agent Reliability Lab", template: "%s · Agent Reliability Lab" },
+  description: "Test runs of your AI agent, step by step.",
+  icons: { icon: "/logo.png" },
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f3f4f0" },
+    { media: "(prefers-color-scheme: dark)", color: "#111613" },
+  ],
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`dark ${inter.variable} ${jetbrainsMono.variable}`}>
-      <body className="bg-[#030710] text-slate-100 min-h-screen antialiased font-sans">
+    <html lang="en" className={`${text.variable} ${mono.variable}`}>
+      <body className="font-text">
         <AppShell>{children}</AppShell>
       </body>
     </html>

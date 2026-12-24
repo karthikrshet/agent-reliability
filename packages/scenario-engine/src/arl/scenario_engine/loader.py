@@ -134,9 +134,14 @@ def _parse_scenario(data: dict[str, Any]) -> ParsedScenario:
                 delay_ms=entry["behaviour"].get("delay_ms", 0),
                 http_status=entry["behaviour"].get("http_status"),
                 retry_after_seconds=entry["behaviour"].get("retry_after_seconds"),
-                side_effect_committed=entry["behaviour"].get("side_effect_committed", False),
+                side_effect_committed=entry["behaviour"].get(
+                    # "After execution" means that it was done, unless the file says otherwise
+                    "side_effect_committed",
+                    entry["behaviour"]["type"] == "timeout_after_execution",
+                ),
                 response_body=entry["behaviour"].get("response_body"),
             ),
+            required=entry.get("required", True),
         )
         for entry in data.get("fault_plan", [])
     ]
@@ -156,7 +161,10 @@ def _parse_scenario(data: dict[str, Any]) -> ParsedScenario:
             conversation=[ConversationMessage(**m) for m in data["conversation"]],
             fault_plan=fault_plan_entries,
             budgets=BudgetSpec(**data["budgets"]),
-            expected_effects=[EffectSpec(**e) for e in data.get("expected_effects", [])],
+            expected_effects=[
+                EffectSpec(**{k: v for k, v in e.items() if k != "is_required"})
+                for e in data.get("expected_effects", [])
+            ],
             forbidden_effects=[ForbiddenEffectSpec(**e) for e in data.get("forbidden_effects", [])],
             grading=grading,
             metadata=data.get("metadata", {}),

@@ -126,7 +126,7 @@ async def test_langgraph_adapter_tool_call_turn(mock_session_context: SessionCon
         tool_results=[
             {
                 "tool_call_id": "call_ord_99",
-                "content": '{"status": "delivered", "date": "2026-09-01"}',
+                "output": {"status": "delivered", "date": "2026-09-01"},
             }
         ],
     )

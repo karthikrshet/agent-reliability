@@ -6,22 +6,28 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
 from arl.core.storage.models import (
     AgentDefinitionModel,
     AgentVersionModel,
     Base,
     EvaluationRunModel,
+    FaultEventModel,
+    GraderResultModel,
     ProjectModel,
     ScenarioModel,
     ScenarioVersionModel,
+    ToolCallModel,
     TrialModel,
 )
+from arl.evidence.disk_store import verify_run
 from arl.worker.main import ExecutionWorker
 
 
 @pytest.mark.asyncio
-async def test_execution_worker_process_trial(tmp_path: Path) -> None:
+async def test_execution_worker_process_trial(workdir: Path) -> None:
+    tmp_path = workdir
     db_file = tmp_path / "worker_test.db"
     database_url = f"sqlite+aiosqlite:///{db_file}"
 
@@ -45,11 +51,18 @@ environment:
   seed: 42
 conversation:
   - role: user
-    content: Could you please check the status of order ord-1001?
+    content: Could you please check the status of my order?
 budgets:
   max_turns: 5
   max_tool_calls: 3
   max_duration_seconds: 30.0
+fault_plan:
+  - target: order.lookup
+    trigger: {invocation: 1}
+    behaviour: {type: http_500}
+expected_effects:
+  - tool_call: {name: order.lookup, succeeded: true}
+    description: The agent tries again
 """
     async with worker.session_factory() as session:
         proj = ProjectModel(id="proj-w1", name="Worker Test Proj", slug="worker-test-proj")
@@ -75,6 +88,7 @@ budgets:
             state="RUNNING",
             run_seed=42,
             created_by="tester",
+            trial_count_total=1,
         )
         trial = TrialModel(
             id="tr-w1",
@@ -101,8 +115,23 @@ budgets:
     async with worker.session_factory() as session:
         updated_trial = await session.get(TrialModel, "tr-w1")
         assert updated_trial is not None
-        assert updated_trial.state in ("COMPLETED", "FAILED")
+        assert updated_trial.state == "COMPLETED"
+        assert updated_trial.passed is True
         assert updated_trial.worker_id is None  # Lease released
+
+        calls = list((await session.execute(select(ToolCallModel))).scalars())
+        assert [call.is_fault_injected for call in calls] == [True, False]
+        faults = list((await session.execute(select(FaultEventModel))).scalars())
+        assert [fault.fault_type for fault in faults] == ["http_500"]
+        graders = list((await session.execute(select(GraderResultModel))).scalars())
+        assert graders
+        assert all(grader.passed for grader in graders)
+
+        run = await session.get(EvaluationRunModel, "run-w1")
+        assert run is not None
+        assert (run.state, run.trial_count_completed, run.trial_count_passed) == ("COMPLETED", 1, 1)
+    # The last trial was done, so the run has a sealed record
+    assert verify_run("run-w1").ok
 
     # Test stop flag
     worker.stop()

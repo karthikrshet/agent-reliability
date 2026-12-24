@@ -4,18 +4,19 @@ Scenarios catalog and validation router.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from arl.scenario_engine.loader import load_scenario, load_scenario_from_string
+from arl.adapters.reference.support_agent import HABITS
+from arl.core.errors import ScenarioValidationError
+from arl.runner import find_scenarios
+from arl.runner.selftest import TESTED_BY
+from arl.scenario_engine.loader import load_scenario_from_string
 from arl.scenario_engine.schema import ParsedScenario
 
 router = APIRouter(prefix="/api/v1/scenarios", tags=["Scenarios"])
-
-SCENARIOS_DIR = Path("scenarios")
 
 
 class ScenarioSummaryResponse(BaseModel):
@@ -26,6 +27,16 @@ class ScenarioSummaryResponse(BaseModel):
     severity: str
     tags: list[str]
     description: str
+    max_turns: int
+    max_tool_calls: int
+    fault_count: int
+
+
+class HabitResponse(BaseModel):
+    id: str
+    does: str
+    without: str
+    noticed_by: list[str]
 
 
 class ValidateScenarioRequest(BaseModel):
@@ -40,18 +51,8 @@ class ValidationResponse(BaseModel):
 
 
 def _discover_scenarios() -> list[ParsedScenario]:
-    """Helper to discover all scenario files on disk."""
-    scenarios: list[ParsedScenario] = []
-    if not SCENARIOS_DIR.exists():
-        return scenarios
-
-    for yaml_file in SCENARIOS_DIR.rglob("*.yaml"):
-        try:
-            scenario, _, _ = load_scenario(yaml_file)
-            scenarios.append(scenario)
-        except Exception:
-            continue
-    return scenarios
+    """The scenarios that come with the lab."""
+    return [scenario for _, scenario in find_scenarios()]
 
 
 @router.get("", response_model=list[ScenarioSummaryResponse])
@@ -71,8 +72,25 @@ async def list_scenarios(category: str | None = None) -> list[ScenarioSummaryRes
             severity=s.severity,
             tags=s.tags,
             description=s.description,
+            max_turns=s.budgets.max_turns,
+            max_tool_calls=s.budgets.max_tool_calls,
+            fault_count=len(s.fault_plan),
         )
         for s in all_scenarios
+    ]
+
+
+@router.get("/habits")
+async def list_habits() -> list[HabitResponse]:
+    """What the built-in agent can do without, to see which scenarios notice it."""
+    return [
+        HabitResponse(
+            id=name,
+            does=habit.does,
+            without=habit.without,
+            noticed_by=[sid for sid, habits in TESTED_BY.items() if name in habits],
+        )
+        for name, habit in HABITS.items()
     ]
 
 
@@ -102,10 +120,10 @@ async def validate_scenario(req: ValidateScenarioRequest) -> ValidationResponse:
             title=scenario.title,
             errors=[],
         )
-    except Exception as exc:
+    except ScenarioValidationError as exc:
         return ValidationResponse(
             is_valid=False,
             scenario_id=None,
             title=None,
-            errors=[str(exc)],
+            errors=exc.context.get("errors") or [str(exc)],
         )

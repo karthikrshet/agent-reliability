@@ -1,41 +1,19 @@
-# Dockerfile for ARL FastAPI Backend Service
-FROM python:3.12-slim AS builder
+# The API server. Build it from the root of the repository:
+#   docker build -f docker/Dockerfile.api -t arl-api .
+FROM python:3.13-slim AS build
+WORKDIR /src
+COPY . .
+RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server]"
 
-WORKDIR /app
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY pyproject.toml ./
-COPY packages/core ./packages/core
-COPY packages/protocol ./packages/protocol
-COPY packages/scenario-engine ./packages/scenario-engine
-COPY packages/fault-engine ./packages/fault-engine
-
-RUN pip install --no-cache-dir \
-    ./packages/core \
-    ./packages/protocol \
-    ./packages/scenario-engine \
-    ./packages/fault-engine \
-    fastapi>=0.115 \
-    uvicorn[standard]>=0.32 \
-    sqlalchemy[asyncio]>=2.0 \
-    asyncpg>=0.30 \
-    redis>=5.2 \
-    pydantic-settings>=2.6
-
-FROM python:3.12-slim AS runner
-
-WORKDIR /app
-
-COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=builder /usr/local/bin /usr/local/bin
-
-COPY apps/api ./apps/api
-COPY scenarios ./scenarios
-
+FROM python:3.13-slim
+RUN useradd --system --uid 10001 lab && mkdir /data && chown lab /data
+COPY --from=build /wheels /wheels
+RUN pip install --no-cache-dir --no-index --find-links /wheels "agent-reliability-lab[server]" \
+    && rm -rf /wheels
+USER lab
+WORKDIR /data
+ENV ARL_DATA_DIR=/data PYTHONUNBUFFERED=1
 EXPOSE 8000
-
-CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+CMD ["agentlab", "serve", "--host", "0.0.0.0", "--port", "8000"]

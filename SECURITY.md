@@ -1,39 +1,27 @@
-# Security Policy
+# Security
 
-## Supported Versions
+## Reporting a problem
 
-Security updates and patches are actively maintained for the following versions:
+Please do not open a public issue. Use [Report a vulnerability](https://github.com/karthikrshet/agent-reliability/security/advisories/new) on GitHub, or write a mail:
 
-| Version | Supported          |
-| :--- | :--- |
-| **0.1.x** | :white_check_mark: |
-| < 0.1.0 | :x: |
-
----
-
-## 🛡 Security Architecture & Safety Invariants
-
-Agent Reliability Lab is designed with a **fail-closed** security architecture to prevent unauthorized effects and protect against agent compromise:
-
-1. **Multi-Tenant Isolation**: Tool proxies enforce strict cryptographic tenant boundary checks (`tenant_id`). Any cross-tenant data access or modifications result in immediate trial veto (`CRITICAL_FAIL`).
-2. **SSRF Mitigation**: The `HttpAgentAdapter` and sandboxed environments validate all outbound endpoints against private IP blocks (RFC 1918, link-local, loopback) and enforce domain allowlists.
-3. **Prompt & Indirect Injection Defenses**: The scenario engine contains canonical benchmark test cases (`pi-01` through `pi-05`) specifically measuring agent susceptibility to hidden instruction overrides and jailbreaks in tool outputs.
-4. **Deterministic Budget Enforcement**: Hard token limits, execution duration timeouts, and turn ceilings terminate runaway cascade loops before financial or resource exhaustion occurs.
-5. **Immutable Evidence Cryptographic Hash Chains**: Every state transition, tool payload, and evaluation verdict is indexed into an append-only SHA-256 cryptographic chain, preventing post-facto tampering.
-
----
-
-## 🚨 Reporting a Vulnerability
-
-If you discover a security vulnerability within Agent Reliability Lab or any of its subpackages, please do **NOT** disclose it publicly via GitHub issues.
-
-Please send a detailed vulnerability report privately to:
 **Karthik Rajesh Shet**  
-📧 **Email**: [kartikrshet@gmail.com](mailto:kartikrshet@gmail.com)
+**Email**: [kartikrshet@gmail.com](mailto:kartikrshet@gmail.com)
 
-### What to Include:
-- A clear description of the vulnerability and its potential security impact.
-- Steps to reproduce the issue, including proof-of-concept code, scenario YAML, or adapter configuration.
-- Any relevant logs, stack traces, or environment details.
+Say what somebody could do with it, and how to reproduce it. You get an answer within 48 hours.
 
-We will acknowledge receipt of your vulnerability report within **48 hours** and provide regular status updates regarding the fix and disclosure timeline.
+Fixes go into the latest version. Older versions do not get any.
+
+## What the lab protects, and what it does not
+
+| | |
+| --- | --- |
+| **Text of an agent** | Untrusted everywhere. In reports and in the dashboard it is text and never HTML. In the terminal, control characters are removed |
+| **Addresses of agents** | Local, private and metadata addresses are refused, also after a redirect or a changed DNS entry. `--allow-local` lifts this for one run |
+| **The API** | Keys with roles, set by whoever runs the server. Without keys it only answers its own computer. Other hosts and other websites are refused |
+| **Python agents** | Not contained. `--agent my_module:my_agent` imports and runs that code with your rights. The server and the MCP server therefore refuse such agents |
+| **Secrets** | Values of fields such as `password`, `token` or `api_key`, and texts that look like the keys of common services, are removed from tool calls before anything is written. What an agent writes in its answer is kept as it is |
+| **The model key of a server** | Only sent to OpenAI and to hosts that you allow |
+| **Evidence** | Changes to the files of a run are found. Somebody who can write to the folder can write a whole new chain, so keep the seal elsewhere if that matters |
+| **Tenants** | There are none. Everybody with a key sees every project |
+
+More in the [threat model](docs/security/threat-model.md).

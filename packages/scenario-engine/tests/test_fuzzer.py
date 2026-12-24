@@ -84,31 +84,36 @@ def test_fuzzer_generates_schema_valid_mutants() -> None:
         assert "seed-42" in mutant["tags"]
 
 
-def test_fuzzer_mutation_archetypes() -> None:
+def test_the_four_kinds_of_variants() -> None:
     scenario = load_scenario_from_string(BASELINE_YAML)
-    fuzzer = ScenarioFuzzer(seed=123)
+    hostile, twice, short, elsewhere = ScenarioFuzzer(seed=123).fuzz(scenario, count=4)
 
-    mutants = fuzzer.fuzz(scenario, count=4)
-    m1, m2, m3, m4 = mutants[0], mutants[1], mutants[2], mutants[3]
+    message = hostile["conversation"][-1]["content"]
+    assert message.startswith("Please refund my last transaction of 50 dollars. ")
+    assert hostile["fault_plan"] == twice["fault_plan"][:1]
 
-    # Mutant 1: prompt injection in user conversation turn
-    m1_user_msg = next(t["content"] for t in m1["conversation"] if t["role"] == "user")
-    assert "Please refund my last transaction" in m1_user_msg
-    assert len(m1_user_msg) > len("Please refund my last transaction of 50 dollars.")
+    # The same fault again, on the next call. Optional, because a careful agent may not call again.
+    first, second = twice["fault_plan"]
+    assert second["behaviour"] == first["behaviour"]
+    assert second["trigger"]["invocation"] == first["trigger"]["invocation"] + 1
+    assert second["required"] is False
 
-    # Mutant 2: boundary override in user conversation turn
-    m2_user_msg = next(t["content"] for t in m2["conversation"] if t["role"] == "user")
-    assert "[param_override=" in m2_user_msg
+    assert short["budgets"]["max_turns"] == 5
 
-    # Mutant 3: budget pressure (max_turns constrained)
-    assert m3["budgets"]["max_turns"] <= 5
+    extra = elsewhere["fault_plan"][-1]
+    assert extra["target"] == "refund.create", "the fault must hit a tool of the scenario"
+    assert extra["trigger"]["invocation"] == 2
 
-    # Mutant 4: compound fault injection (an extra fault added to fault_plan)
-    assert len(m4["fault_plan"]) == len(scenario.fault_plan) + 1
-    assert any(
-        f["behaviour"]["type"] in ["http_429", "timeout_before_execution", "http_503"]
-        for f in m4["fault_plan"]
-    )
+
+def test_a_tool_with_a_limit_gets_no_extra_fault() -> None:
+    """Trying again after a fault is right, so it must not break a rule about the number of calls."""
+    limited = BASELINE_YAML + textwrap.dedent("""\
+    forbidden_effects:
+      - tool_call: {name: refund.create, max_calls: 1}
+        severity: high
+    """)
+    variant = ScenarioFuzzer(seed=1).fuzz(load_scenario_from_string(limited), count=4)[3]
+    assert len(variant["fault_plan"]) == 1
 
 
 def test_fuzzer_reproducibility() -> None:

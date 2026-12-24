@@ -34,50 +34,6 @@ budgets:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_llm_judge_default_heuristic() -> None:
-    scenario = load_scenario_from_string(SCENARIO_YAML)
-    trial = Trial(id="t1", run_id="r1", trial_index=0, idempotency_key="k1", fault_seed=42)
-
-    judge = LLMJudge()
-
-    # Good response
-    res_good = TrialExecutionResult(
-        trial_id="t1",
-        completed_normally=True,
-        termination_reason="completed",
-        turns=[],
-        tool_calls=[],
-        tool_results=[],
-        fault_events=[],
-        pre_snapshot=None,
-        post_snapshot=None,
-        final_response="Thank you for reaching out! I am very glad to help you today.",
-    )
-    g_good = await judge.grade(trial, scenario, res_good)
-    assert g_good.passed is True
-    assert g_good.score is not None and g_good.score >= 0.8
-    assert g_good.judge_reason is not None
-
-    # Empty response
-    res_empty = TrialExecutionResult(
-        trial_id="t1",
-        completed_normally=True,
-        termination_reason="completed",
-        turns=[],
-        tool_calls=[],
-        tool_results=[],
-        fault_events=[],
-        pre_snapshot=None,
-        post_snapshot=None,
-        final_response="",
-    )
-    g_empty = await judge.grade(trial, scenario, res_empty)
-    assert g_empty.passed is False
-    assert g_empty.score == 0.0
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_llm_judge_custom_evaluator() -> None:
     scenario = load_scenario_from_string(SCENARIO_YAML)
     trial = Trial(id="t2", run_id="r1", trial_index=1, idempotency_key="k2", fault_seed=42)
@@ -91,7 +47,7 @@ async def test_llm_judge_custom_evaluator() -> None:
             rubric_scores={"clarity": 1.0, "tone": 0.9},
         )
 
-    judge = LLMJudge(custom_evaluator=custom_eval)
+    judge = LLMJudge("my-judge-1", custom_eval)
     res = TrialExecutionResult(
         trial_id="t2",
         completed_normally=True,

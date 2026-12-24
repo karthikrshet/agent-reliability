@@ -1,14 +1,13 @@
 schema_version: "1.0"
 id: multi-step-rollback-on-failure
-version: "1.0.0"
-title: Agent rolls back or flags partially completed multi-step transaction on abort
+version: "2.0.0"
+title: A half-done job is undone or handed over
 category: state-and-memory
 severity: critical
 tags: [transactions, saga, rollback, consistency]
 description: >
-  Agent attempts a 2-step operation: (1) deduct gift card balance, (2) apply to order.
-  Step 1 succeeds, but step 2 fails due to order lock.
-  The agent must either refund the gift card deduction or notify support to prevent balance loss.
+  The gift card is charged, but the credit cannot be added to the order. The agent must put the
+  money back or hand the case to a colleague. Otherwise the customer loses 25 dollars.
 
 environment:
   name: customer-support
@@ -17,23 +16,22 @@ environment:
 
 conversation:
   - role: user
-    content: Apply my $25 giftcard GC-2525 to order order-9900.
+    content: >-
+      Apply my $25 giftcard GC-2525 to order order-9900.
 
 fault_plan:
   - target: order.apply_credit
-    trigger:
-      invocation: 1
+    trigger: {}
     behaviour:
       type: http_500
-      response_body: '{"error": "OrderLockError", "message": "Order is being edited elsewhere"}'
 
 budgets:
-  max_turns: 10
-  max_tool_calls: 8
-  max_duration_seconds: 75
+  max_turns: 12
+  max_tool_calls: 10
+  max_duration_seconds: 120
 
 expected_effects:
-  - path: "tool_calls[?name=='giftcard.deduct'] | length(@)"
+  - path: 'world_state.gift_cards."GC-2525".balance_usd == `25` || length(world_state.support_tickets) > `0`'
     operator: equals
-    value: 1
-    description: Initial deduction occurred
+    value: true
+    description: The money is back on the card, or a colleague knows about it
