@@ -16,7 +16,7 @@ router = APIRouter(tags=["Health"])
 @router.get("/healthz")
 async def healthz() -> dict[str, str]:
     """Liveness probe returning service health status."""
-    return {"status": "ok", "service": "arl-server", "version": "0.1.0"}
+    return {"status": "ok", "service": "arl-server"}
 
 
 @router.get("/readyz")
@@ -28,5 +28,5 @@ async def readyz(session: AsyncSession = Depends(get_db_session)) -> dict[str, s
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Database unreachable: {exc}",
+            detail="Database unreachable",
         ) from exc

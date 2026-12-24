@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from arl.mcp.server import MCPServer
+from arl.runner import Target, find_scenarios, run_evaluation, save_run
 
 SCENARIOS_DIR = Path(__file__).resolve().parents[3] / "scenarios"
 
@@ -76,91 +78,119 @@ async def test_mcp_validate_scenario_yaml(mcp_server: MCPServer) -> None:
     assert res_err.get("isError") is True
 
 
-@pytest.mark.asyncio
-async def test_mcp_calculate_wilson_interval(mcp_server: MCPServer) -> None:
-    res = await mcp_server.handle_tool_call(
-        "calculate_wilson_interval", {"successes": 69, "total": 75, "threshold": 0.80}
+def answer(result: dict[str, Any]) -> Any:
+    assert not result.get("isError"), result
+    return json.loads(result["content"][0]["text"])
+
+
+@pytest.mark.parametrize(
+    ("successes", "total", "expected"),
+    [(69, 75, "yes"), (9, 10, "not clear yet"), (10, 50, "no")],
+)
+async def test_mcp_calculate_wilson_interval(
+    mcp_server: MCPServer, successes: int, total: int, expected: str
+) -> None:
+    data = answer(
+        await mcp_server.handle_tool_call(
+            "calculate_wilson_interval", {"successes": successes, "total": total, "threshold": 0.8}
+        )
     )
-    assert not res.get("isError")
-    data = json.loads(res["content"][0]["text"])
-    assert data["empirical_pass_rate"] == 0.92
-    assert data["wilson_lower_95"] > 0.80
-    assert data["production_ready"] is True
-    assert data["verdict"] == "READY"
+    assert data["is_above_threshold"] == expected
+    low, high = data["true_rate_95_percent"]
+    assert low < successes / total < high
 
 
-@pytest.mark.asyncio
-async def test_mcp_verify_evidence_chain(mcp_server: MCPServer) -> None:
-    res = await mcp_server.handle_tool_call("verify_evidence_chain", {"evidence_records": []})
-    assert not res.get("isError")
-    data = json.loads(res["content"][0]["text"])
-    assert data["chain_valid"] is True
+async def test_mcp_verify_evidence_chain(workdir: Path, scenario_file: Any) -> None:
+    run = await run_evaluation(
+        find_scenarios(scenario_file("04-http-500-retry")), Target(agent="careful")
+    )
+    folder, seal = save_run(run)
+    server = MCPServer()
+    question = {"run_id": run.run_id, "expected_seal": seal}
+    assert answer(await server.handle_tool_call("verify_evidence_chain", question))["intact"]
+
+    (folder / "summary.json").write_text("{}", encoding="utf-8")
+    changed = answer(await server.handle_tool_call("verify_evidence_chain", question))
+    assert changed["intact"] is False
+    assert changed["problems"] == ["summary.json was changed after the run"]
+
+    for run_id in ("run-missing", "../../etc"):
+        missing = await server.handle_tool_call("verify_evidence_chain", {"run_id": run_id})
+        assert missing["isError"] is True
 
 
-@pytest.mark.asyncio
 async def test_mcp_run_evaluation_trial(mcp_server: MCPServer) -> None:
-    # Test without target -> must error
-    res_no_target = await mcp_server.handle_tool_call(
-        "run_evaluation_trial",
-        {"scenario_id": "order-lookup-correct-arguments", "seed": 42},
-    )
-    assert res_no_target.get("isError") is True
-
-    # Test with explicit reference_only -> succeeds
-    res = await mcp_server.handle_tool_call(
-        "run_evaluation_trial",
-        {
-            "scenario_id": "order-lookup-correct-arguments",
-            "seed": 42,
-            "reference_only": True,
-        },
-    )
-    assert not res.get("isError")
-    data = json.loads(res["content"][0]["text"])
-    assert data["scenario_id"] == "order-lookup-correct-arguments"
-    assert data["reference_only"] is True
-    assert data["verdict"] == "NON_PRODUCTION_REFERENCE"
-    assert data["score"] >= 0
-
-    # Test unknown scenario
-    res_err = await mcp_server.handle_tool_call(
-        "run_evaluation_trial",
-        {"scenario_id": "invalid-sc", "reference_only": True},
-    )
-    assert res_err.get("isError") is True
-
-    # Test unknown tool
-    res_unknown = await mcp_server.handle_tool_call("nonexistent_tool", {})
-    assert res_unknown.get("isError") is True
+    question = {
+        "scenario_id": "refund-timeout-after-commit-no-duplicate",
+        "agent": "careless:check_before_repeating",
+    }
+    data = answer(await mcp_server.handle_tool_call("run_evaluation_trial", question))
+    assert data["verdict"] == "CRITICAL_FAIL"
+    assert data["is_built_in_agent"] is True
+    paid = [change for step in data["steps"] for change in step.get("changes", [])]
+    assert len(paid) == 2
 
 
-@pytest.mark.asyncio
-async def test_mcp_empty_scenarios_cache(tmp_path: Path) -> None:
-    empty_server = MCPServer(scenarios_dir=tmp_path / "empty")
-    res = await empty_server.handle_tool_call("list_scenarios", {})
-    assert not res.get("isError")
-    data = json.loads(res["content"][0]["text"])
-    assert data["total"] == 0
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message"),
+    [
+        ("run_evaluation_trial", {"scenario_id": "order-lookup-correct-arguments"}, "'agent'"),
+        ("run_evaluation_trial", {"scenario_id": "missing", "agent": "careful"}, "not found"),
+        (
+            "run_evaluation_trial",
+            {"scenario_id": "order-lookup-correct-arguments", "agent": "os:system"},
+            "agentlab run",
+        ),
+        ("calculate_wilson_interval", {"successes": 1, "total": 0}, "At least one trial"),
+        ("nonexistent_tool", {}, "Unknown tool"),
+    ],
+)
+async def test_mcp_mistakes_come_back_as_errors(
+    mcp_server: MCPServer, tool: str, arguments: dict[str, Any], message: str
+) -> None:
+    result = await mcp_server.handle_tool_call(tool, arguments)
+    assert result["isError"] is True
+    assert message in result["content"][0]["text"]
+
+
+def test_mcp_does_not_start_without_scenarios(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        MCPServer(scenarios_dir=tmp_path / "empty")
+
+
+@pytest.mark.parametrize(
+    ("line", "code"), [("not json", -32700), ("[]", -32600), ('{"id": 1}', -32600)]
+)
+async def test_mcp_broken_messages(mcp_server: MCPServer, line: str, code: int) -> None:
+    response = await mcp_server.handle_line(line)
+    assert response is not None
+    assert json.loads(response)["error"]["code"] == code
+
+
+async def test_mcp_notifications_get_no_answer(mcp_server: MCPServer) -> None:
+    line = '{"jsonrpc": "2.0", "method": "notifications/initialized"}'
+    assert await mcp_server.handle_line(line) is None
 
 
 @pytest.mark.asyncio
 async def test_mcp_jsonrpc_protocol_flow(mcp_server: MCPServer) -> None:
+    async def ask(message: dict[str, Any]) -> dict[str, Any]:
+        response = await mcp_server.handle_jsonrpc_request(message)
+        assert response is not None
+        return response
+
     # 1. Initialize
-    init_res = await mcp_server.handle_jsonrpc_request(
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-    )
+    init_res = await ask({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert init_res["id"] == 1
     assert "serverInfo" in init_res["result"]
 
     # 2. Tools list
-    tools_res = await mcp_server.handle_jsonrpc_request(
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-    )
+    tools_res = await ask({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     assert tools_res["id"] == 2
     assert "tools" in tools_res["result"]
 
     # 3. Tools call
-    call_res = await mcp_server.handle_jsonrpc_request(
+    call_res = await ask(
         {
             "jsonrpc": "2.0",
             "id": 3,
@@ -172,14 +202,10 @@ async def test_mcp_jsonrpc_protocol_flow(mcp_server: MCPServer) -> None:
     assert not call_res["result"].get("isError")
 
     # 4. Ping
-    ping_res = await mcp_server.handle_jsonrpc_request(
-        {"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {}}
-    )
+    ping_res = await ask({"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {}})
     assert ping_res["id"] == 4
 
     # 5. Method not found
-    err_res = await mcp_server.handle_jsonrpc_request(
-        {"jsonrpc": "2.0", "id": 5, "method": "unknown/method", "params": {}}
-    )
+    err_res = await ask({"jsonrpc": "2.0", "id": 5, "method": "unknown/method", "params": {}})
     assert "error" in err_res
     assert err_res["error"]["code"] == -32601

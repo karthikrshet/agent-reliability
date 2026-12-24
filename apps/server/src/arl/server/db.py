@@ -10,15 +10,17 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+# Finished runs and the local database. Workers on other machines need to share this folder.
+DATA_DIR = Path(os.getenv("ARL_DATA_DIR", ".arl"))
+
 
 def get_default_database_url() -> str:
     """Return database URL from env or resolve to a local SQLite database in .arl/."""
     configured_url = os.getenv("DATABASE_URL")
     if configured_url:
         return configured_url
-    data_dir = Path(os.getenv("ARL_DATA_DIR", ".arl"))
-    data_dir.mkdir(parents=True, exist_ok=True)
-    local_db_path = data_dir / "arl_local.db"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    local_db_path = DATA_DIR / "arl_local.db"
     return f"sqlite+aiosqlite:///{local_db_path.resolve().as_posix()}"
 
 
