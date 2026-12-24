@@ -7,7 +7,7 @@ not in the record is not in the report.
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 from arl.evidence.disk_store import ChainCheck
@@ -109,8 +109,10 @@ def sarif_report(run: dict[str, Any]) -> dict[str, Any]:
     paths: dict[str, str] = {}
     for failure in run["failures"]:
         path = str((failure.get("reproduction_metadata") or {}).get("scenario_path") or "")
-        if path and not Path(path).is_absolute():
-            paths[failure["scenario_id"]] = Path(path).as_posix()
+        # The run may come from another system than the one that writes the report
+        absolute = PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
+        if path and not absolute:
+            paths[failure["scenario_id"]] = PureWindowsPath(path).as_posix()
     rules = {t["scenario_id"]: t["title"] for t in failed}
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

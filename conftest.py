@@ -12,6 +12,8 @@ import pytest
 
 # The output of the command line must not depend on the size of the terminal
 os.environ["COLUMNS"] = "200"
+os.environ["NO_COLOR"] = "1"
+os.environ.pop("FORCE_COLOR", None)
 # The server opens its database when it is imported. Tests must not use the one of a developer.
 _DATABASE = tempfile.TemporaryDirectory(prefix="arl-tests-", ignore_cleanup_errors=True)
 os.environ["DATABASE_URL"] = os.getenv(

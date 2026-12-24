@@ -203,6 +203,8 @@ jobs:
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with: { languages: "python, javascript-typescript, actions" }
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        # The name of the results on main, so that GitHub can tell which findings are new
+        with: { category: "/language:python,javascript-typescript" }
 
   sbom:
     name: List of all components

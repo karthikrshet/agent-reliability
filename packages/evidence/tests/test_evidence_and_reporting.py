@@ -197,6 +197,8 @@ def test_sarif_names_the_rule_and_the_scenario_file(run: tuple[dict[str, Any], P
         return str(location["physicalLocation"]["artifactLocation"]["uri"])
 
     assert uri("tests/refund.yaml") == "tests/refund.yaml"
+    assert uri("tests\\refund.yaml") == "tests/refund.yaml"
+    assert uri("C:\\python\\refund.yaml") == "refund-timeout-after-commit-no-duplicate.yaml"
     # Not in the repository of the user, so its path on this computer would mean nothing there
     assert uri("/opt/python/arl/02-refund.yaml") == "refund-timeout-after-commit-no-duplicate.yaml"
 
