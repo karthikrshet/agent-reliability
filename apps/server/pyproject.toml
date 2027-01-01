@@ -18,7 +18,7 @@ dependencies = [
     "arl-execution-engine",
     "arl-grading-engine",
     "arl-evidence",
-    "fastapi>=0.120",
+    "fastapi>=0.170.1",
     "starlette>=0.48",
     "uvicorn>=0.32",
     "pydantic>=2.7.0",
